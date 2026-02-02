@@ -12,7 +12,6 @@ from sqlalchemy import text
 from market_analysis.config import SYMBOLS, INTERVALS
 from market_analysis.core.database import (
     get_engine as get_db_engine,
-    get_latest_candles,
     get_mark_price_candles,
     UPSERT_BATCH_SIZE,
 )

@@ -2,7 +2,7 @@
 
 Crypto analytics microservice: collects OHLCV candlestick data from 4 exchanges, computes technical indicators, serves via FastAPI REST API. Single Docker container with APScheduler-based cron scheduling.
 
-Tracks 20 trading pairs x 4 exchanges x 5 intervals. Computes SMA, EMA, RSI, MACD, Bollinger Bands, ATR, Historical Volatility, and rolling BTC correlation.
+Tracks 20 trading pairs x 4 exchanges x 5 intervals. Computes SMA, EMA, RSI, MACD, Bollinger Bands, ATR, Historical Volatility, VWAP, Stochastic Oscillator, ADX, and rolling BTC correlation. Indicators use Mark Price (AVG of OHLC + SUM of volume across all exchanges per timestamp), not per-exchange data.
 
 ## Entry Point & Startup Sequence
 
@@ -47,7 +47,7 @@ Exchange REST APIs (aiohttp, async)
        │
        ▼
   FastAPI REST API (port 12020, optional X-API-Key auth)
-  - 7 endpoints returning ApiResponse envelope
+  - 9 endpoints returning ApiResponse envelope
 ```
 
 ## Project Structure
@@ -61,7 +61,7 @@ Market_analysis/
 │   ├── __init__.py
 │   ├── main.py                     # Entry point: FastAPI app + lifespan (scheduler start/stop)
 │   ├── config.py                   # All env vars, exchange configs, rate limits, symbol formats
-│   ├── api.py                      # FastAPI router: 7 endpoints, Pydantic response models
+│   ├── api.py                      # FastAPI router: 9 endpoints, Pydantic response models
 │   ├── scheduler.py                # APScheduler factory + job wrappers (sync->async bridge)
 │   ├── core/
 │   │   ├── base_collector.py       # ABC: rate limiting, retry, symbol/interval normalization
@@ -84,6 +84,9 @@ Market_analysis/
 │       ├── macd.py                # MACDModule: MACD(12, 26, 9)
 │       ├── bollinger.py           # BollingerModule: BB(20, 2sigma)
 │       ├── volatility.py          # VolatilityModule: ATR(14) + HVol(30)
+│       ├── vwap.py                # VWAPModule: VWAP with ±2σ bands
+│       ├── stochastic.py          # StochasticModule: Stochastic Oscillator (14, 3)
+│       ├── adx.py                 # ADXModule: Average Directional Index (14)
 │       └── correlation.py         # CorrelationModule: Rolling 30d Pearson vs BTC
 ├── scripts/
 │   ├── backfill.py                # Historical backfill: python -m scripts.backfill --all --days 30
@@ -91,13 +94,14 @@ Market_analysis/
 │   └── gap_detector.py            # Gap detection: python -m scripts.gap_detector --all
 ├── data/
 │   └── market_analysis.db         # SQLite database (Docker volume mount)
-└── tests/                         # 164 tests total, all use temp SQLite + mocked HTTP
+└── tests/                         # 184 tests total, all use temp SQLite + mocked HTTP
     ├── test_api.py                # 12 tests: endpoints, auth
     ├── test_collectors.py         # 20 tests: normalization, parsing
     ├── test_database.py           # 15 tests: CRUD, upsert, queries
     ├── test_modules.py            # 19 tests: indicator math basics
     ├── test_indicators_comprehensive.py  # 72 tests: formulas, edge cases
-    └── test_engine.py             # 26 tests: engine integration
+    ├── test_engine.py             # 26 tests: engine integration
+    └── test_new_indicators.py     # 20 tests: VWAP, Stochastic, ADX
 ```
 
 ## Configuration (Environment Variables)
@@ -250,14 +254,14 @@ All jobs use `max_instances=1` and `coalesce=True`. Scheduler timezone is UTC.
 
 Collection jobs only run for exchanges listed in `EXCHANGES_ENABLED`. Each collection job calls `asyncio.run(_collect_exchange(exchange))` -- this iterates all symbols x all intervals and calls `fetch_candles()` then `upsert_candles()`.
 
-The `compute_indicators()` job iterates `STANDARD_MODULES` (5 modules) and calls `run_module_all(module)` which runs the module across all symbols x intervals. The `compute_correlations()` job iterates `CORRELATION_MODULES` (1 module) and calls `run_correlation_module(module)` with `benchmark_symbol="BTC/USDT"`.
+The `compute_indicators()` job iterates `STANDARD_MODULES` (8 modules) and calls `run_module_all(module)` which runs the module across all symbols x intervals. The `compute_correlations()` job iterates `CORRELATION_MODULES` (1 module) and calls `run_correlation_module(module)` with `benchmark_symbol="BTC/USDT"`.
 
 ## Technical Indicators
 
-All modules are stateless. Each receives 6 numpy arrays (open_times, opens, highs, lows, closes, volumes -- all sorted ascending) from the latest 500 candles (`engine.LOOKBACK_CANDLES = 500`).
+All modules are stateless. Each receives 6 numpy arrays (open_times, opens, highs, lows, closes, volumes -- all sorted ascending) from the latest 500 candles (`engine.LOOKBACK_CANDLES = 500`). The engine feeds **Mark Price** data: AVG(OHLC) + SUM(volume) across all exchanges per timestamp -- indicators are NOT computed per-exchange.
 
 Modules defined in `market_analysis/modules/__init__.py`:
-- `STANDARD_MODULES`: `[MovingAveragesModule(), RSIModule(), MACDModule(), BollingerModule(), VolatilityModule()]`
+- `STANDARD_MODULES`: `[MovingAveragesModule(), RSIModule(), MACDModule(), BollingerModule(), VolatilityModule(), VWAPModule(), StochasticModule(), ADXModule()]`
 - `CORRELATION_MODULES`: `[CorrelationModule()]`
 
 | Module Class | `module_name` | `indicators_provided` | Value Storage | min_candles |
@@ -267,6 +271,9 @@ Modules defined in `market_analysis/modules/__init__.py`:
 | `MACDModule` | `"macd"` | `macd_12_26_9` | `value`=MACD line, `value_secondary`=signal, `value_tertiary`=histogram | 35 |
 | `BollingerModule` | `"bollinger"` | `bb_20_2`, `bb_width_20`, `bb_pctb_20` | `bb_20_2`: `value`=middle, `value_secondary`=upper, `value_tertiary`=lower | 20 |
 | `VolatilityModule` | `"volatility"` | `atr_14`, `hvol_30` | `value` only. HVol is annualized. | 30 |
+| `VWAPModule` | `"vwap"` | `vwap` | `value`=VWAP, `value_secondary`=upper band (+2σ), `value_tertiary`=lower band (-2σ) | 2 |
+| `StochasticModule` | `"stochastic"` | `stoch_14_3` | `value`=%K, `value_secondary`=%D | 16 |
+| `ADXModule` | `"adx"` | `adx_14` | `value`=ADX, `value_secondary`=+DI, `value_tertiary`=-DI | 29 |
 | `CorrelationModule` | `"correlation"` | `corr_btc_30` | `value` in `composite_indicators` table (symbol_a=target, symbol_b=BTC/USDT) | 30 |
 
 ## Key Abstractions
@@ -355,6 +362,8 @@ Defined in `market_analysis/api.py`. All endpoints use `Depends(verify_api_key)`
 | GET | `/status` | -- | `list[CollectionStateOut]` | All collection states |
 | GET | `/ohlcv/{symbol}/latest` | `interval` (default `"1h"`), `limit` (1-5000, default 100), `exchange` (optional) | `list[CandleOut]` | Symbol is path param, URL-encode `/` as `%2F` |
 | GET | `/ohlcv/{symbol}` | `interval`, `start` (required, unix ms), `end` (required, unix ms), `exchange`, `limit` (1-10000, default 1000), `offset` (default 0) | `list[CandleOut]` | 400 if start/end missing |
+| GET | `/correlations/{symbol}/{indicator_name}` | `interval` (default `"1h"`), `benchmark` (default `"BTC/USDT"`), `start`, `end`, `limit` (1-10000, default 1000) | `list[CompositeIndicatorOut]` | Specific composite indicator vs benchmark |
+| GET | `/correlations/{symbol}` | `interval`, `benchmark` (default `"BTC/USDT"`), `start`, `end`, `limit` | `list[CompositeIndicatorOut]` | All composite indicators for symbol vs benchmark |
 | GET | `/indicators/available` | -- | `list[AvailableIndicator]` | From module_registry table |
 | GET | `/indicators/{symbol}/{indicator_name}` | `interval` (default `"1h"`), `start`, `end`, `limit` (1-10000, default 1000) | `list[IndicatorOut]` | |
 | GET | `/indicators/{symbol}` | `interval`, `start`, `end`, `limit` | `list[IndicatorOut]` | All indicators for symbol |
@@ -366,6 +375,8 @@ Symbol path parameter uses `:path` converter, so `BTC/USDT` works as `BTC%2FUSDT
 curl "http://localhost:12020/ohlcv/BTC%2FUSDT/latest?interval=1h&limit=100"
 curl "http://localhost:12020/indicators/ETH%2FUSDT/rsi_14?interval=1h"
 curl "http://localhost:12020/indicators/SOL%2FUSDT?interval=1h&limit=500"
+curl "http://localhost:12020/correlations/ETH%2FUSDT/corr_btc_30?interval=1h"
+curl "http://localhost:12020/correlations/SOL%2FUSDT?interval=1h&benchmark=BTC%2FUSDT"
 ```
 
 ## Dependencies
@@ -401,12 +412,12 @@ scheduler.py
 
 api.py
   ├── config.MA_API_KEY
-  ├── core.database.{count_rows, get_all_collection_states, get_candles, get_indicators, get_latest_candles, get_session}
+  ├── core.database.{count_rows, get_all_collection_states, get_candles, get_composite_indicators, get_indicators, get_latest_candles, get_session}
   └── core.models.ModuleRegistryRow
 
 modules/engine.py
   ├── config.{SYMBOLS, INTERVALS}
-  ├── core.database.{get_engine, get_latest_candles, UPSERT_BATCH_SIZE}
+  ├── core.database.{get_engine, get_mark_price_candles, UPSERT_BATCH_SIZE}
   └── modules.base_module.{BaseModule, IndicatorOutput}
 
 core/database.py
@@ -442,13 +453,14 @@ python -m scripts.gap_detector --all
 
 ### Testing
 ```bash
-python -m pytest tests/ -v                          # All 164 tests
+python -m pytest tests/ -v                          # All 184 tests
 python -m pytest tests/test_database.py -v          # 15 tests: CRUD, upsert, queries
 python -m pytest tests/test_collectors.py -v         # 20 tests: normalization, parsing
 python -m pytest tests/test_api.py -v                # 12 tests: endpoints, auth
 python -m pytest tests/test_modules.py -v            # 19 tests: indicator math basics
 python -m pytest tests/test_indicators_comprehensive.py -v  # 72 tests: formulas, edge cases
 python -m pytest tests/test_engine.py -v             # 26 tests: engine integration
+python -m pytest tests/test_new_indicators.py -v     # 20 tests: VWAP, Stochastic, ADX
 ```
 
 All tests use temporary SQLite databases and mocked HTTP. No network access required.

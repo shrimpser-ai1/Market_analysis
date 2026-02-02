@@ -20,6 +20,8 @@ Base URL: `http://<host>:<MA_PORT>` (default port `12020`, configured via `MA_PO
   - [GET /status](#get-status)
   - [GET /ohlcv/{symbol}/latest](#get-ohlcvsymbollatest)
   - [GET /ohlcv/{symbol}](#get-ohlcvsymbol)
+  - [GET /correlations/{symbol}/{indicator_name}](#get-correlationssymbolindicator_name)
+  - [GET /correlations/{symbol}](#get-correlationssymbol)
   - [GET /indicators/available](#get-indicatorsavailable)
   - [GET /indicators/{symbol}/{indicator_name}](#get-indicatorssymbolindicator_name)
   - [GET /indicators/{symbol}](#get-indicatorssymbol)
@@ -406,6 +408,151 @@ HTTP 400
 
 ---
 
+### GET /correlations/{symbol}/{indicator_name}
+
+Get values for a specific composite (cross-symbol) indicator for a symbol versus a benchmark.
+
+**Authentication:** Required.
+
+**Path parameters:**
+
+| Parameter | Type | Format | Description |
+|-----------|------|--------|-------------|
+| `symbol` | `string` (`:path`) | `ETH/USDT` | Tracked symbol (matched against `symbol_a` in the database). Uses `:path` converter so the literal slash works in the URL. |
+| `indicator_name` | `string` | e.g. `correlation_30d` | The composite indicator name to filter by. Everything before the last path segment is captured as `symbol`, the last segment is `indicator_name`. |
+
+**Query parameters:**
+
+| Parameter | Type | Default | Constraints | Description |
+|-----------|------|---------|-------------|-------------|
+| `interval` | `string` | `"1h"` | None | Candle interval. |
+| `benchmark` | `string` | `"BTC/USDT"` | None | Benchmark symbol (matched against `symbol_b`). |
+| `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). Optional. |
+| `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). Optional. |
+| `limit` | `int` | `1000` | `ge=1, le=10000` | Max rows returned. |
+
+**Database query:** Queries `composite_indicators` table: `WHERE symbol_a = :symbol AND interval = :interval AND indicator_name = :indicator_name AND symbol_b = :benchmark` (plus optional `timestamp >= :start` and `timestamp <= :end`), ordered by `timestamp ASC`, limited to `limit`. See `get_composite_indicators()` in `database.py`.
+
+**Example request:**
+```bash
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:12020/correlations/ETH/USDT/correlation_30d?interval=1h&benchmark=BTC/USDT&start=1706742000000&end=1706749200000&limit=100"
+```
+
+**Example response:**
+```json
+{
+  "status": "ok",
+  "data": [
+    {
+      "indicator_name": "correlation_30d",
+      "module_name": "correlations",
+      "symbol_a": "ETH/USDT",
+      "symbol_b": "BTC/USDT",
+      "interval": "1h",
+      "timestamp": 1706742000000,
+      "value": 0.87,
+      "metadata": null
+    }
+  ],
+  "meta": {
+    "symbol": "ETH/USDT",
+    "benchmark": "BTC/USDT",
+    "interval": "1h",
+    "indicator": "correlation_30d",
+    "count": 1
+  }
+}
+```
+
+**Response schema (`data` array items) -- `CompositeIndicatorOut`:**
+
+| Field | Type | Nullable | Description |
+|-------|------|----------|-------------|
+| `indicator_name` | `string` | no | Composite indicator identifier (e.g. `"correlation_30d"`). |
+| `module_name` | `string` | no | Module that computed this indicator. |
+| `symbol_a` | `string` | no | Tracked symbol (e.g. `"ETH/USDT"`). |
+| `symbol_b` | `string` | no | Benchmark symbol (e.g. `"BTC/USDT"`). |
+| `interval` | `string` | no | Candle interval. |
+| `timestamp` | `int` | no | Unix milliseconds. |
+| `value` | `float` | no | Indicator value. |
+| `metadata` | `object \| null` | yes | Arbitrary JSON metadata. Stored as JSON text in DB column `metadata`, deserialized via `get_metadata()`. |
+
+**`meta`:** `{"symbol": <str>, "benchmark": <str>, "interval": <str>, "indicator": <str>, "count": <int>}`
+
+---
+
+### GET /correlations/{symbol}
+
+Get all composite indicators for a symbol versus a benchmark (no filter on `indicator_name`).
+
+**Authentication:** Required.
+
+**Path parameters:**
+
+| Parameter | Type | Format | Description |
+|-----------|------|--------|-------------|
+| `symbol` | `string` (`:path`) | `ETH/USDT` | Tracked symbol (matched against `symbol_a`). |
+
+**Query parameters:**
+
+| Parameter | Type | Default | Constraints | Description |
+|-----------|------|---------|-------------|-------------|
+| `interval` | `string` | `"1h"` | None | Candle interval. |
+| `benchmark` | `string` | `"BTC/USDT"` | None | Benchmark symbol (matched against `symbol_b`). |
+| `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). Optional. |
+| `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). Optional. |
+| `limit` | `int` | `1000` | `ge=1, le=10000` | Max rows returned. |
+
+**Database query:** Same as the named-indicator correlations endpoint but without `indicator_name` filter. Returns all composite indicator types for the symbol/benchmark/interval. See `get_composite_indicators()` in `database.py`.
+
+**Example request:**
+```bash
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:12020/correlations/ETH/USDT?interval=1h&benchmark=BTC/USDT&limit=500"
+```
+
+**Example response:**
+```json
+{
+  "status": "ok",
+  "data": [
+    {
+      "indicator_name": "correlation_30d",
+      "module_name": "correlations",
+      "symbol_a": "ETH/USDT",
+      "symbol_b": "BTC/USDT",
+      "interval": "1h",
+      "timestamp": 1706742000000,
+      "value": 0.87,
+      "metadata": null
+    },
+    {
+      "indicator_name": "beta_30d",
+      "module_name": "correlations",
+      "symbol_a": "ETH/USDT",
+      "symbol_b": "BTC/USDT",
+      "interval": "1h",
+      "timestamp": 1706742000000,
+      "value": 1.12,
+      "metadata": null
+    }
+  ],
+  "meta": {
+    "symbol": "ETH/USDT",
+    "benchmark": "BTC/USDT",
+    "interval": "1h",
+    "count": 2
+  }
+}
+```
+
+**Response schema:** Same `CompositeIndicatorOut` schema as above.
+
+**`meta`:** `{"symbol": <str>, "benchmark": <str>, "interval": <str>, "count": <int>}` (no `indicator` field).
+
+---
+
 ### GET /indicators/available
 
 List all registered indicator modules from the `module_registry` table.
@@ -756,6 +903,6 @@ FastAPI matches routes in declaration order. If you add a route like `/indicator
 | `collection_state` | `/status` | `id` (auto) | `(exchange, symbol, interval)` |
 | `indicators` | `/indicators/*` | `id` (auto) | `(indicator_name, symbol, interval, timestamp)` |
 | `module_registry` | `/indicators/available` | `id` (auto) | `(module_name)` |
-| `composite_indicators` | (not exposed via API) | `id` (auto) | `(indicator_name, symbol_a, symbol_b, interval, timestamp)` |
+| `composite_indicators` | `/correlations/*` | `id` (auto) | `(indicator_name, symbol_a, symbol_b, interval, timestamp)` |
 
 All timestamps in the database and API are **unix milliseconds** (not seconds).
