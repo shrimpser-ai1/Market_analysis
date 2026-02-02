@@ -27,6 +27,7 @@ from market_analysis.config import (
     MA_BACKFILL_DAYS,
     BATCH_SIZES,
 )
+from market_analysis.core.base_collector import INTERVAL_MS
 
 COLLECTOR_MAP = {
     "binance": BinanceCollector,
@@ -66,18 +67,26 @@ async def backfill_single(
 
     print(f"  [{exchange.upper()}] {symbol} {interval} -- backfilling {days}d ...")
 
+    # Cap per-request time range so exchanges that enforce max data points
+    # (e.g. Gate.io: 1000 per request) don't reject broad ranges.
+    interval_ms = INTERVAL_MS.get(interval, 3_600_000)
+    max_range_ms = batch_size * interval_ms
+
     try:
         while start_time < end_time:
+            batch_end = min(start_time + max_range_ms, end_time)
             candles = await collector.fetch_candles(
                 symbol=symbol,
                 interval=interval,
                 start_time=start_time,
-                end_time=end_time,
+                end_time=batch_end,
                 limit=batch_size,
             )
 
             if not candles:
-                break
+                # No data in this range — skip forward to avoid infinite loop
+                start_time = batch_end + 1
+                continue
 
             count = upsert_candles(candles)
             total_upserted += count
