@@ -3,6 +3,7 @@
 import json
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     Float,
@@ -27,8 +28,8 @@ class OHLCVCandleRow(Base):
     exchange = Column(Text, nullable=False)
     symbol = Column(Text, nullable=False)          # normalized: BTC/USDT
     interval = Column(Text, nullable=False)        # 1m, 5m, 15m, 1h
-    open_time = Column(Integer, nullable=False)    # unix ms
-    close_time = Column(Integer, nullable=False)   # unix ms
+    open_time = Column(BigInteger, nullable=False)    # unix ms
+    close_time = Column(BigInteger, nullable=False)   # unix ms
     open = Column(Float, nullable=False)
     high = Column(Float, nullable=False)
     low = Column(Float, nullable=False)
@@ -62,8 +63,8 @@ class CollectionStateRow(Base):
     exchange = Column(Text, nullable=False)
     symbol = Column(Text, nullable=False)
     interval = Column(Text, nullable=False)
-    oldest_candle_time = Column(Integer, nullable=True)
-    newest_candle_time = Column(Integer, nullable=True)
+    oldest_candle_time = Column(BigInteger, nullable=True)
+    newest_candle_time = Column(BigInteger, nullable=True)
     total_candles = Column(Integer, default=0)
     status = Column(Text, default="idle")
     last_error = Column(Text, nullable=True)
@@ -91,7 +92,7 @@ class IndicatorRow(Base):
     module_name = Column(Text, nullable=False)
     symbol = Column(Text, nullable=False)
     interval = Column(Text, nullable=False)
-    timestamp = Column(Integer, nullable=False)
+    timestamp = Column(BigInteger, nullable=False)
     value = Column(Float, nullable=False)
     value_secondary = Column(Float, nullable=True)
     value_tertiary = Column(Float, nullable=True)
@@ -127,7 +128,7 @@ class CompositeIndicatorRow(Base):
     symbol_a = Column(Text, nullable=False)
     symbol_b = Column(Text, nullable=False)
     interval = Column(Text, nullable=False)
-    timestamp = Column(Integer, nullable=False)
+    timestamp = Column(BigInteger, nullable=False)
     value = Column(Float, nullable=False)
     meta = Column("metadata", Text, nullable=True)  # JSON string
 
