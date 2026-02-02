@@ -1,4 +1,4 @@
-"""Repository layer for Market Analysis — SQLite with WAL mode."""
+"""Repository layer for Market Analysis — dual-backend (PostgreSQL / SQLite)."""
 
 import json
 import logging
@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from market_analysis.config import MA_DB_PATH
+from market_analysis.config import MA_DATABASE_URL
 from market_analysis.core.models import (
     Base,
     CollectionStateRow,
@@ -32,37 +32,76 @@ _session_factory: sessionmaker[Session] | None = None
 
 UPSERT_BATCH_SIZE = 500
 
+_is_sqlite = MA_DATABASE_URL.startswith("sqlite")
+
+
+# ---------------------------------------------------------------------------
+# Upsert SQL helper (dual-backend)
+# ---------------------------------------------------------------------------
+
+def _upsert_sql(
+    table: str,
+    columns: list[str],
+    conflict_columns: list[str],
+    update_columns: list[str] | None = None,
+) -> str:
+    """Generate upsert SQL for both SQLite and PostgreSQL.
+
+    Args:
+        table: Target table name.
+        columns: All columns to insert.
+        conflict_columns: Columns forming the unique constraint.
+        update_columns: Columns to update on conflict (default: all non-conflict columns).
+    """
+    if update_columns is None:
+        update_columns = [c for c in columns if c not in conflict_columns]
+
+    col_list = ", ".join(columns)
+    val_list = ", ".join(f":{c}" for c in columns)
+
+    if _is_sqlite:
+        return f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({val_list})"
+
+    set_clause = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_columns)
+    conflict_list = ", ".join(conflict_columns)
+    return (
+        f"INSERT INTO {table} ({col_list}) VALUES ({val_list}) "
+        f"ON CONFLICT ({conflict_list}) DO UPDATE SET {set_clause}"
+    )
+
 
 # ---------------------------------------------------------------------------
 # Engine / Session
 # ---------------------------------------------------------------------------
 
 def get_engine() -> Engine:
-    """Return a singleton SQLite engine with WAL mode. Creates tables on first call."""
+    """Return a singleton engine. Creates tables on first call."""
     global _engine, _session_factory
 
     if _engine is not None:
         return _engine
 
-    db_dir = os.path.dirname(MA_DB_PATH)
-    if db_dir:
-        os.makedirs(db_dir, exist_ok=True)
+    if _is_sqlite:
+        # Extract path from sqlite:///path
+        db_path = MA_DATABASE_URL.replace("sqlite:///", "")
+        db_dir = os.path.dirname(db_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
 
-    url = f"sqlite:///{MA_DB_PATH}"
-    _engine = create_engine(url, echo=False, pool_pre_ping=True)
+    _engine = create_engine(MA_DATABASE_URL, echo=False, pool_pre_ping=True)
 
-    # Enable WAL mode and busy timeout for every new connection
-    @event.listens_for(_engine, "connect")
-    def _set_sqlite_pragmas(dbapi_conn: Any, _rec: Any) -> None:
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA busy_timeout=5000")
-        cursor.close()
+    if _is_sqlite:
+        @event.listens_for(_engine, "connect")
+        def _set_sqlite_pragmas(dbapi_conn: Any, _rec: Any) -> None:
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.close()
 
     Base.metadata.create_all(_engine)
     _session_factory = sessionmaker(bind=_engine)
 
-    logger.info("Database engine created: %s", MA_DB_PATH)
+    logger.info("Database engine created: %s", MA_DATABASE_URL)
     return _engine
 
 
@@ -83,13 +122,25 @@ def _now_iso() -> str:
 # OHLCV Candles
 # ---------------------------------------------------------------------------
 
+_CANDLE_COLUMNS = [
+    "exchange", "symbol", "interval", "open_time", "close_time",
+    "open", "high", "low", "close", "volume", "quote_volume",
+    "trades_count", "is_closed", "collected_at",
+]
+_CANDLE_CONFLICT = ["exchange", "symbol", "interval", "open_time"]
+
+_candle_upsert_sql = _upsert_sql("ohlcv_candles", _CANDLE_COLUMNS, _CANDLE_CONFLICT)
+
+
 def upsert_candles(candles: list[OHLCVCandle]) -> int:
-    """Batch upsert candles using INSERT OR REPLACE. Returns rows affected."""
+    """Batch upsert candles. Returns rows affected."""
     if not candles:
         return 0
 
     engine = get_engine()
     total = 0
+
+    sql = text(_candle_upsert_sql)
 
     for i in range(0, len(candles), UPSERT_BATCH_SIZE):
         batch = candles[i : i + UPSERT_BATCH_SIZE]
@@ -114,16 +165,6 @@ def upsert_candles(candles: list[OHLCVCandle]) -> int:
             }
             for c in batch
         ]
-
-        sql = text(
-            "INSERT OR REPLACE INTO ohlcv_candles "
-            "(exchange, symbol, interval, open_time, close_time, "
-            "open, high, low, close, volume, quote_volume, trades_count, "
-            "is_closed, collected_at) "
-            "VALUES (:exchange, :symbol, :interval, :open_time, :close_time, "
-            ":open, :high, :low, :close, :volume, :quote_volume, :trades_count, "
-            ":is_closed, :collected_at)"
-        )
 
         with engine.begin() as conn:
             conn.execute(sql, rows)
@@ -244,6 +285,15 @@ def get_mark_price_candles(
 # Collection State
 # ---------------------------------------------------------------------------
 
+_STATE_COLUMNS = [
+    "exchange", "symbol", "interval", "oldest_candle_time", "newest_candle_time",
+    "total_candles", "status", "last_error", "updated_at",
+]
+_STATE_CONFLICT = ["exchange", "symbol", "interval"]
+
+_state_upsert_sql = _upsert_sql("collection_state", _STATE_COLUMNS, _STATE_CONFLICT)
+
+
 def upsert_collection_state(
     exchange: str,
     symbol: str,
@@ -256,23 +306,17 @@ def upsert_collection_state(
 ) -> None:
     """Insert or update collection state for an exchange/symbol/interval triple."""
     engine = get_engine()
-    sql = text(
-        "INSERT OR REPLACE INTO collection_state "
-        "(exchange, symbol, interval, oldest_candle_time, newest_candle_time, "
-        "total_candles, status, last_error, updated_at) "
-        "VALUES (:exchange, :symbol, :interval, :oldest, :newest, "
-        ":total, :status, :error, :updated_at)"
-    )
+    sql = text(_state_upsert_sql)
     with engine.begin() as conn:
         conn.execute(sql, {
             "exchange": exchange,
             "symbol": symbol,
             "interval": interval,
-            "oldest": oldest,
-            "newest": newest,
-            "total": total,
+            "oldest_candle_time": oldest,
+            "newest_candle_time": newest,
+            "total_candles": total,
             "status": status,
-            "error": error,
+            "last_error": error,
             "updated_at": _now_iso(),
         })
 
@@ -326,18 +370,21 @@ def count_candles() -> int:
 # Indicators
 # ---------------------------------------------------------------------------
 
+_INDICATOR_COLUMNS = [
+    "indicator_name", "module_name", "symbol", "interval", "timestamp",
+    "value", "value_secondary", "value_tertiary", "metadata",
+]
+_INDICATOR_CONFLICT = ["indicator_name", "symbol", "interval", "timestamp"]
+
+_indicator_upsert_sql = _upsert_sql("indicators", _INDICATOR_COLUMNS, _INDICATOR_CONFLICT)
+
+
 def upsert_indicator(result: IndicatorResult) -> None:
     """Insert or update a single indicator result."""
     engine = get_engine()
     meta_json = json.dumps(result.metadata) if result.metadata else None
 
-    sql = text(
-        "INSERT OR REPLACE INTO indicators "
-        "(indicator_name, module_name, symbol, interval, timestamp, "
-        "value, value_secondary, value_tertiary, metadata) "
-        "VALUES (:indicator_name, :module_name, :symbol, :interval, :timestamp, "
-        ":value, :value_secondary, :value_tertiary, :metadata)"
-    )
+    sql = text(_indicator_upsert_sql)
     with engine.begin() as conn:
         conn.execute(sql, {
             "indicator_name": result.indicator_name,
@@ -383,8 +430,17 @@ def get_indicators(
 
 
 # ---------------------------------------------------------------------------
-# Row counts
+# Composite Indicators
 # ---------------------------------------------------------------------------
+
+_COMPOSITE_COLUMNS = [
+    "indicator_name", "module_name", "symbol_a", "symbol_b",
+    "interval", "timestamp", "value", "metadata",
+]
+_COMPOSITE_CONFLICT = ["indicator_name", "symbol_a", "symbol_b", "interval", "timestamp"]
+
+_composite_upsert_sql = _upsert_sql("composite_indicators", _COMPOSITE_COLUMNS, _COMPOSITE_CONFLICT)
+
 
 def get_composite_indicators(
     symbol: str,
@@ -422,6 +478,10 @@ def get_composite_indicators(
     finally:
         session.close()
 
+
+# ---------------------------------------------------------------------------
+# Row counts
+# ---------------------------------------------------------------------------
 
 def count_rows() -> dict[str, int]:
     """Return a dict with row counts per table."""

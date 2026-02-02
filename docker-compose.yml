@@ -1,12 +1,27 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ma-postgres
+    environment:
+      POSTGRES_USER: ma
+      POSTGRES_PASSWORD: ma
+      POSTGRES_DB: market_analysis
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
   market-analysis:
     build: .
     container_name: market-analysis
+    depends_on:
+      - postgres
     ports:
       - "12020:12020"
-    volumes:
-      - ./data:/app/data
     environment:
-      - MA_PORT=12020
-      - MA_LOG_LEVEL=INFO
+      MA_DATABASE_URL: postgresql://ma:ma@postgres:5432/market_analysis
+      MA_PORT: "12020"
+      MA_LOG_LEVEL: INFO
     restart: unless-stopped
+
+volumes:
+  pgdata:

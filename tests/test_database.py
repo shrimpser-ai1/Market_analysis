@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 _tmp_dir = tempfile.mkdtemp()
-os.environ["MA_DB_PATH"] = os.path.join(_tmp_dir, "test_market.db")
+os.environ["MA_DATABASE_URL"] = "sqlite:///" + os.path.join(_tmp_dir, "test_market.db")
 
 from market_analysis.core.types import OHLCVCandle
 from market_analysis.core.models import Base

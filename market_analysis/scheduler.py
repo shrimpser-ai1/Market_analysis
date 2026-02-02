@@ -13,6 +13,7 @@ from market_analysis.collectors.gateio import GateIOCollector
 from market_analysis.collectors.okx import OKXCollector
 from market_analysis.config import (
     EXCHANGES_ENABLED,
+    INDICATOR_INTERVALS,
     INTERVALS,
     MA_BACKFILL_DAYS,
     SYMBOLS,
@@ -153,11 +154,11 @@ def collect_bybit() -> None:
 
 
 def compute_indicators() -> None:
-    """Run all standard indicator modules across all symbols/intervals."""
+    """Run all standard indicator modules across all symbols and indicator intervals."""
     try:
         total = 0
         for module in STANDARD_MODULES:
-            saved = run_module_all(module)
+            saved = run_module_all(module, intervals=INDICATOR_INTERVALS)
             total += saved
         logger.info("Indicator computation complete: %d values saved", total)
     except Exception:
@@ -165,11 +166,11 @@ def compute_indicators() -> None:
 
 
 def compute_correlations() -> None:
-    """Run correlation modules (each symbol vs BTC benchmark)."""
+    """Run correlation modules (each symbol vs BTC benchmark) on indicator intervals."""
     try:
         total = 0
         for module in CORRELATION_MODULES:
-            saved = run_correlation_module(module)
+            saved = run_correlation_module(module, intervals=INDICATOR_INTERVALS)
             total += saved
         logger.info("Correlation computation complete: %d values saved", total)
     except Exception:
@@ -177,10 +178,14 @@ def compute_correlations() -> None:
 
 
 def db_optimize() -> None:
-    """Run VACUUM and ANALYZE on the SQLite database."""
+    """Run VACUUM and ANALYZE on the database.
+
+    PostgreSQL requires VACUUM outside a transaction block, so we use
+    autocommit via connection.execution_options(isolation_level="AUTOCOMMIT").
+    """
     try:
         engine = get_engine()
-        with engine.connect() as conn:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text("VACUUM"))
             conn.execute(text("ANALYZE"))
         logger.info("Database optimization complete (VACUUM + ANALYZE)")
@@ -230,33 +235,35 @@ def create_scheduler() -> BackgroundScheduler:
             "Scheduled collection job: %s at second=%d", exchange, cfg["second"]
         )
 
-    # Indicator computation every 5 minutes (after collectors have run)
+    # Indicator computation every hour (1h + 1d intervals only)
     scheduler.add_job(
         compute_indicators,
         trigger="cron",
-        minute="*/5",
-        second=50,
+        hour="*",
+        minute=5,
+        second=0,
         id="compute_indicators",
         name="Compute indicators (MA, RSI, MACD, BB, Vol)",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=120,
     )
-    logger.info("Scheduled compute_indicators job every 5 min")
+    logger.info("Scheduled compute_indicators job every hour")
 
-    # Correlation computation every 15 minutes
+    # Correlation computation every 4 hours
     scheduler.add_job(
         compute_correlations,
         trigger="cron",
-        minute="*/15",
-        second=55,
+        hour="*/4",
+        minute=10,
+        second=0,
         id="compute_correlations",
         name="Compute correlations vs BTC",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=300,
     )
-    logger.info("Scheduled compute_correlations job every 15 min")
+    logger.info("Scheduled compute_correlations job every 4 hours")
 
     # Daily database optimization at 03:00 UTC
     scheduler.add_job(

@@ -14,6 +14,8 @@ from market_analysis.core.database import (
     get_engine as get_db_engine,
     get_mark_price_candles,
     UPSERT_BATCH_SIZE,
+    _indicator_upsert_sql,
+    _composite_upsert_sql,
 )
 from market_analysis.modules.base_module import BaseModule, IndicatorOutput
 
@@ -95,13 +97,7 @@ def _save_outputs(
         for out in outputs
     ]
 
-    sql = text(
-        "INSERT OR REPLACE INTO indicators "
-        "(indicator_name, module_name, symbol, interval, timestamp, "
-        "value, value_secondary, value_tertiary, metadata) "
-        "VALUES (:indicator_name, :module_name, :symbol, :interval, :timestamp, "
-        ":value, :value_secondary, :value_tertiary, :metadata)"
-    )
+    sql = text(_indicator_upsert_sql)
 
     saved = 0
     batch_size = UPSERT_BATCH_SIZE
@@ -141,13 +137,7 @@ def _save_composite_outputs(
         for out in outputs
     ]
 
-    sql = text(
-        "INSERT OR REPLACE INTO composite_indicators "
-        "(indicator_name, module_name, symbol_a, symbol_b, "
-        "interval, timestamp, value, metadata) "
-        "VALUES (:indicator_name, :module_name, :symbol_a, :symbol_b, "
-        ":interval, :timestamp, :value, :metadata)"
-    )
+    sql = text(_composite_upsert_sql)
 
     saved = 0
     batch_size = UPSERT_BATCH_SIZE

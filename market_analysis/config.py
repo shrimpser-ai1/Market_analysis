@@ -1,7 +1,7 @@
 import os
 
 MA_PORT = int(os.getenv("MA_PORT", "12020"))
-MA_DB_PATH = os.getenv("MA_DB_PATH", "data/market_analysis.db")
+MA_DATABASE_URL = os.getenv("MA_DATABASE_URL", "postgresql://ma:ma@localhost:5432/market_analysis")
 MA_API_KEY = os.getenv("MA_API_KEY", "")
 MA_LOG_LEVEL = os.getenv("MA_LOG_LEVEL", "INFO")
 MA_BACKFILL_DAYS = int(os.getenv("MA_BACKFILL_DAYS", "30"))
@@ -9,6 +9,8 @@ MA_BACKFILL_DAYS = int(os.getenv("MA_BACKFILL_DAYS", "30"))
 EXCHANGES_ENABLED = os.getenv("MA_EXCHANGES", "binance,okx,gateio,bybit").split(",")
 
 INTERVALS = os.getenv("MA_INTERVALS", "1m,5m,15m,1h,1d").split(",")
+
+INDICATOR_INTERVALS = os.getenv("MA_INDICATOR_INTERVALS", "1h,1d").split(",")
 
 DEFAULT_SYMBOLS = [
     "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",

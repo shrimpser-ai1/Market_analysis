@@ -1,6 +1,6 @@
 """Tests for the Market Analysis FastAPI endpoints.
 
-Overrides MA_DB_PATH to use a temporary SQLite database before importing
+Overrides MA_DATABASE_URL to use a temporary SQLite database before importing
 any project modules. If the api module does not exist yet, all tests
 are gracefully skipped.
 """
@@ -9,9 +9,9 @@ import os
 import tempfile
 import unittest
 
-# --- override DB path BEFORE any project imports ---
+# --- override DB URL BEFORE any project imports ---
 _tmp_dir = tempfile.mkdtemp()
-os.environ["MA_DB_PATH"] = os.path.join(_tmp_dir, "test_api.db")
+os.environ["MA_DATABASE_URL"] = "sqlite:///" + os.path.join(_tmp_dir, "test_api.db")
 
 from market_analysis.core.types import OHLCVCandle
 from market_analysis.core.models import Base
@@ -153,15 +153,14 @@ class TestOHLCVEndpoint(unittest.TestCase):
         candles = body.get("data", [])
         self.assertEqual(len(candles), 10)
 
-    def test_ohlcv_unknown_symbol_empty(self) -> None:
+    def test_ohlcv_unknown_symbol_returns_404(self) -> None:
         resp = self.client.get(
             "/ohlcv/FAKE%2FUSDT",
             params={"interval": "1h", "start": 0, "end": 2000000000000},
         )
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.status_code, 404)
         body = resp.json()
-        candles = body.get("data", [])
-        self.assertEqual(len(candles), 0)
+        self.assertIn("Unknown symbol", body["detail"])
 
     def test_ohlcv_missing_params_returns_400(self) -> None:
         resp = self.client.get("/ohlcv/BTC%2FUSDT", params={"interval": "1h"})
