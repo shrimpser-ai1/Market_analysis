@@ -143,8 +143,8 @@ class ADXModule(BaseModule):
                     name=name,
                     timestamp=int(open_times[i]),
                     value=round(float(adx[i]), 4),
-                    value_secondary=float(plus_di[i]) if not np.isnan(plus_di[i]) else None,
-                    value_tertiary=float(minus_di[i]) if not np.isnan(minus_di[i]) else None,
+                    value_secondary=round(float(plus_di[i]), 4) if not np.isnan(plus_di[i]) else None,
+                    value_tertiary=round(float(minus_di[i]), 4) if not np.isnan(minus_di[i]) else None,
                 ))
 
         return outputs

@@ -99,8 +99,8 @@ Market_analysis/
     ├── test_collectors.py         # 20 tests: normalization, parsing
     ├── test_database.py           # 15 tests: CRUD, upsert, queries
     ├── test_modules.py            # 19 tests: indicator math basics
-    ├── test_indicators_comprehensive.py  # 72 tests: formulas, edge cases
-    ├── test_engine.py             # 26 tests: engine integration
+    ├── test_indicators_comprehensive.py  # 73 tests: formulas, edge cases
+    ├── test_engine.py             # 25 tests: engine integration
     └── test_new_indicators.py     # 20 tests: VWAP, Stochastic, ADX
 ```
 

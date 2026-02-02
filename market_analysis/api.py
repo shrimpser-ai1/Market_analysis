@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Security
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 
-from market_analysis.config import MA_API_KEY
+from market_analysis.config import MA_API_KEY, SYMBOLS, INTERVALS
 from market_analysis.core.database import (
     count_rows,
     get_all_collection_states,
@@ -18,10 +18,47 @@ from market_analysis.core.database import (
     get_session,
 )
 from market_analysis.core.models import ModuleRegistryRow
+from market_analysis.modules import ALL_MODULES
 
 router = APIRouter()
 
 _start_time = time.time()
+
+# Known symbols, intervals, and indicator names for validation
+_KNOWN_SYMBOLS: set[str] = set(SYMBOLS)
+_KNOWN_INTERVALS: set[str] = set(INTERVALS)
+_KNOWN_INDICATORS: set[str] = {
+    name
+    for module in ALL_MODULES
+    for name in module.indicators_provided
+}
+
+
+def _validate_symbol(symbol: str) -> None:
+    if symbol not in _KNOWN_SYMBOLS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown symbol: {symbol!r}. "
+            f"Available: {sorted(_KNOWN_SYMBOLS)}",
+        )
+
+
+def _validate_interval(interval: str) -> None:
+    if interval not in _KNOWN_INTERVALS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown interval: {interval!r}. "
+            f"Available: {sorted(_KNOWN_INTERVALS)}",
+        )
+
+
+def _validate_indicator(indicator_name: str) -> None:
+    if indicator_name not in _KNOWN_INDICATORS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown indicator: {indicator_name!r}. "
+            f"Available: {sorted(_KNOWN_INDICATORS)}",
+        )
 
 # ---------------------------------------------------------------------------
 # Auth
@@ -218,6 +255,8 @@ async def ohlcv_latest(
     _: None = Depends(verify_api_key),
 ) -> ApiResponse:
     """Get latest N candles for a symbol."""
+    _validate_symbol(symbol)
+    _validate_interval(interval)
     rows = get_latest_candles(
         symbol=symbol,
         interval=interval,
@@ -242,6 +281,8 @@ async def ohlcv(
     _: None = Depends(verify_api_key),
 ) -> ApiResponse:
     """Get OHLCV candles for a symbol."""
+    _validate_symbol(symbol)
+    _validate_interval(interval)
     if start is None or end is None:
         raise HTTPException(
             status_code=400,
@@ -262,18 +303,25 @@ async def ohlcv(
     )
 
 
-@router.get("/correlations/{symbol:path}/{indicator_name}", response_model=ApiResponse)
-async def correlations_by_name(
+@router.get("/correlations/{symbol:path}", response_model=ApiResponse)
+async def correlations(
     symbol: str,
-    indicator_name: str,
     interval: str = Query("1h"),
+    indicator_name: str | None = Query(None, description="filter by indicator name"),
     benchmark: str = Query("BTC/USDT"),
     start: int | None = Query(None, description="start timestamp unix ms"),
     end: int | None = Query(None, description="end timestamp unix ms"),
     limit: int = Query(1000, ge=1, le=10000),
     _: None = Depends(verify_api_key),
 ) -> ApiResponse:
-    """Get a specific composite indicator for a symbol vs benchmark."""
+    """Get composite indicators for a symbol vs benchmark.
+
+    Use ?indicator_name=corr_btc_30 to filter by specific indicator.
+    """
+    _validate_symbol(symbol)
+    _validate_interval(interval)
+    if indicator_name:
+        _validate_indicator(indicator_name)
     rows = get_composite_indicators(
         symbol=symbol,
         interval=interval,
@@ -283,46 +331,15 @@ async def correlations_by_name(
         end=end,
         limit=limit,
     )
-    return ApiResponse(
-        data=[_composite_to_dict(r) for r in rows],
-        meta={
-            "symbol": symbol,
-            "benchmark": benchmark,
-            "interval": interval,
-            "indicator": indicator_name,
-            "count": len(rows),
-        },
-    )
-
-
-@router.get("/correlations/{symbol:path}", response_model=ApiResponse)
-async def correlations(
-    symbol: str,
-    interval: str = Query("1h"),
-    benchmark: str = Query("BTC/USDT"),
-    start: int | None = Query(None, description="start timestamp unix ms"),
-    end: int | None = Query(None, description="end timestamp unix ms"),
-    limit: int = Query(1000, ge=1, le=10000),
-    _: None = Depends(verify_api_key),
-) -> ApiResponse:
-    """Get all composite indicators for a symbol vs benchmark."""
-    rows = get_composite_indicators(
-        symbol=symbol,
-        interval=interval,
-        benchmark=benchmark,
-        start=start,
-        end=end,
-        limit=limit,
-    )
-    return ApiResponse(
-        data=[_composite_to_dict(r) for r in rows],
-        meta={
-            "symbol": symbol,
-            "benchmark": benchmark,
-            "interval": interval,
-            "count": len(rows),
-        },
-    )
+    meta: dict = {
+        "symbol": symbol,
+        "benchmark": benchmark,
+        "interval": interval,
+        "count": len(rows),
+    }
+    if indicator_name:
+        meta["indicator"] = indicator_name
+    return ApiResponse(data=[_composite_to_dict(r) for r in rows], meta=meta)
 
 
 @router.get("/indicators/available", response_model=ApiResponse)
@@ -348,17 +365,25 @@ async def indicators_available(
         session.close()
 
 
-@router.get("/indicators/{symbol:path}/{indicator_name}", response_model=ApiResponse)
-async def indicators_by_name(
+@router.get("/indicators/{symbol:path}", response_model=ApiResponse)
+async def indicators(
     symbol: str,
-    indicator_name: str,
     interval: str = Query("1h"),
+    indicator_name: str | None = Query(None, description="filter by indicator name"),
     start: int | None = Query(None, description="start timestamp unix ms"),
     end: int | None = Query(None, description="end timestamp unix ms"),
     limit: int = Query(1000, ge=1, le=10000),
     _: None = Depends(verify_api_key),
 ) -> ApiResponse:
-    """Get a specific indicator for a symbol."""
+    """Get indicators for a symbol.
+
+    Use ?indicator_name=rsi_14 to filter by specific indicator.
+    Without indicator_name returns all indicators.
+    """
+    _validate_symbol(symbol)
+    _validate_interval(interval)
+    if indicator_name:
+        _validate_indicator(indicator_name)
     rows = get_indicators(
         symbol=symbol,
         interval=interval,
@@ -367,36 +392,8 @@ async def indicators_by_name(
         end=end,
         limit=limit,
     )
-    return ApiResponse(
-        data=[_indicator_to_dict(r) for r in rows],
-        meta={
-            "symbol": symbol,
-            "interval": interval,
-            "indicator": indicator_name,
-            "count": len(rows),
-        },
-    )
-
-
-@router.get("/indicators/{symbol:path}", response_model=ApiResponse)
-async def indicators(
-    symbol: str,
-    interval: str = Query("1h"),
-    start: int | None = Query(None, description="start timestamp unix ms"),
-    end: int | None = Query(None, description="end timestamp unix ms"),
-    limit: int = Query(1000, ge=1, le=10000),
-    _: None = Depends(verify_api_key),
-) -> ApiResponse:
-    """Get all indicators for a symbol."""
-    rows = get_indicators(
-        symbol=symbol,
-        interval=interval,
-        start=start,
-        end=end,
-        limit=limit,
-    )
-    return ApiResponse(
-        data=[_indicator_to_dict(r) for r in rows],
-        meta={"symbol": symbol, "interval": interval, "count": len(rows)},
-    )
+    meta: dict = {"symbol": symbol, "interval": interval, "count": len(rows)}
+    if indicator_name:
+        meta["indicator"] = indicator_name
+    return ApiResponse(data=[_indicator_to_dict(r) for r in rows], meta=meta)
 
