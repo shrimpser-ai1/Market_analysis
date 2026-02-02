@@ -47,7 +47,7 @@ config.SYMBOLS x config.INTERVALS
     -> _mark_candles_to_arrays() -> 6 numpy arrays (open_times, opens, highs, lows, closes, volumes)
     -> module.compute(open_times, opens, highs, lows, closes, volumes)
     -> list[IndicatorOutput]
-    -> _save_outputs() -> INSERT OR REPLACE INTO indicators
+    -> _save_outputs() -> upsert INTO indicators (ON CONFLICT DO UPDATE)
 ```
 
 For correlation modules the flow differs -- see [CorrelationModule](#correlationmodule) and [Engine Orchestration](#engine-orchestration).
@@ -685,7 +685,7 @@ Runs a single standard module for one symbol/interval pair using mark price.
 2. If `len(candles) < module.min_candles`, skip (return 0).
 3. `_mark_candles_to_arrays(candles)` -- converts to 6 numpy arrays.
 4. `module.compute(open_times, opens, highs, lows, closes, volumes)` -- returns `list[IndicatorOutput]`.
-5. `_save_outputs(outputs, module_name, symbol, interval)` -- batch `INSERT OR REPLACE INTO indicators` with `UPSERT_BATCH_SIZE` rows per transaction.
+5. `_save_outputs(outputs, module_name, symbol, interval)` -- batch upsert INTO indicators (`ON CONFLICT DO UPDATE`) with `UPSERT_BATCH_SIZE` rows per transaction.
 6. Returns count of saved rows.
 
 On exception in `compute()`, logs the traceback and returns 0.
@@ -708,7 +708,7 @@ Runs a correlation module across all symbols vs. the benchmark using mark price 
       - **Timestamp alignment**: iterate symbol timestamps; keep only those present in the benchmark map. Produces three aligned arrays: `times_arr`, `bench_arr`, `sym_arr`.
       - If aligned length < `module.min_candles`, skip.
       - Call `module.compute_correlation(times_arr, bench_arr, sym_arr)`.
-      - `_save_composite_outputs(outputs, module_name, symbol, benchmark_symbol, interval)` -- batch `INSERT OR REPLACE INTO composite_indicators`.
+      - `_save_composite_outputs(outputs, module_name, symbol, benchmark_symbol, interval)` -- batch upsert INTO composite_indicators (`ON CONFLICT DO UPDATE`).
 2. Returns total saved count.
 
 ### Database Tables Used
@@ -719,7 +719,7 @@ Runs a correlation module across all symbols vs. the benchmark using mark price 
 **`composite_indicators`** table columns (for correlation):
 `indicator_name`, `module_name`, `symbol_a`, `symbol_b`, `interval`, `timestamp`, `value`, `metadata`
 
-Both use `INSERT OR REPLACE` (SQLite upsert semantics).
+Both use upsert: `ON CONFLICT DO UPDATE` (PostgreSQL) / `INSERT OR REPLACE` (SQLite in tests). Dual-backend handled by `_upsert_sql()` helper in `database.py`.
 
 ---
 
@@ -824,7 +824,7 @@ from market_analysis.modules.your_module import YourModule
 count = run_module_all(YourModule())
 ```
 
-No database migration is needed -- the `indicators` table uses `INSERT OR REPLACE` with the indicator name as part of the key.
+No database migration is needed -- the `indicators` table uses upsert (`ON CONFLICT DO UPDATE`) with the indicator name as part of the unique constraint key.
 
 ---
 

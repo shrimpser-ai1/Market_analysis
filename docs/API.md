@@ -20,10 +20,8 @@ Base URL: `http://<host>:<MA_PORT>` (default port `12020`, configured via `MA_PO
   - [GET /status](#get-status)
   - [GET /ohlcv/{symbol}/latest](#get-ohlcvsymbollatest)
   - [GET /ohlcv/{symbol}](#get-ohlcvsymbol)
-  - [GET /correlations/{symbol}/{indicator_name}](#get-correlationssymbolindicator_name)
   - [GET /correlations/{symbol}](#get-correlationssymbol)
   - [GET /indicators/available](#get-indicatorsavailable)
-  - [GET /indicators/{symbol}/{indicator_name}](#get-indicatorssymbolindicator_name)
   - [GET /indicators/{symbol}](#get-indicatorssymbol)
 - [Error Responses](#error-responses)
 - [How to Add a New Endpoint](#how-to-add-a-new-endpoint)
@@ -408,83 +406,9 @@ HTTP 400
 
 ---
 
-### GET /correlations/{symbol}/{indicator_name}
-
-Get values for a specific composite (cross-symbol) indicator for a symbol versus a benchmark.
-
-**Authentication:** Required.
-
-**Path parameters:**
-
-| Parameter | Type | Format | Description |
-|-----------|------|--------|-------------|
-| `symbol` | `string` (`:path`) | `ETH/USDT` | Tracked symbol (matched against `symbol_a` in the database). Uses `:path` converter so the literal slash works in the URL. |
-| `indicator_name` | `string` | e.g. `correlation_30d` | The composite indicator name to filter by. Everything before the last path segment is captured as `symbol`, the last segment is `indicator_name`. |
-
-**Query parameters:**
-
-| Parameter | Type | Default | Constraints | Description |
-|-----------|------|---------|-------------|-------------|
-| `interval` | `string` | `"1h"` | None | Candle interval. |
-| `benchmark` | `string` | `"BTC/USDT"` | None | Benchmark symbol (matched against `symbol_b`). |
-| `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). Optional. |
-| `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). Optional. |
-| `limit` | `int` | `1000` | `ge=1, le=10000` | Max rows returned. |
-
-**Database query:** Queries `composite_indicators` table: `WHERE symbol_a = :symbol AND interval = :interval AND indicator_name = :indicator_name AND symbol_b = :benchmark` (plus optional `timestamp >= :start` and `timestamp <= :end`), ordered by `timestamp ASC`, limited to `limit`. See `get_composite_indicators()` in `database.py`.
-
-**Example request:**
-```bash
-curl -H "X-API-Key: YOUR_KEY" \
-  "http://localhost:12020/correlations/ETH/USDT/correlation_30d?interval=1h&benchmark=BTC/USDT&start=1706742000000&end=1706749200000&limit=100"
-```
-
-**Example response:**
-```json
-{
-  "status": "ok",
-  "data": [
-    {
-      "indicator_name": "correlation_30d",
-      "module_name": "correlations",
-      "symbol_a": "ETH/USDT",
-      "symbol_b": "BTC/USDT",
-      "interval": "1h",
-      "timestamp": 1706742000000,
-      "value": 0.87,
-      "metadata": null
-    }
-  ],
-  "meta": {
-    "symbol": "ETH/USDT",
-    "benchmark": "BTC/USDT",
-    "interval": "1h",
-    "indicator": "correlation_30d",
-    "count": 1
-  }
-}
-```
-
-**Response schema (`data` array items) -- `CompositeIndicatorOut`:**
-
-| Field | Type | Nullable | Description |
-|-------|------|----------|-------------|
-| `indicator_name` | `string` | no | Composite indicator identifier (e.g. `"correlation_30d"`). |
-| `module_name` | `string` | no | Module that computed this indicator. |
-| `symbol_a` | `string` | no | Tracked symbol (e.g. `"ETH/USDT"`). |
-| `symbol_b` | `string` | no | Benchmark symbol (e.g. `"BTC/USDT"`). |
-| `interval` | `string` | no | Candle interval. |
-| `timestamp` | `int` | no | Unix milliseconds. |
-| `value` | `float` | no | Indicator value. |
-| `metadata` | `object \| null` | yes | Arbitrary JSON metadata. Stored as JSON text in DB column `metadata`, deserialized via `get_metadata()`. |
-
-**`meta`:** `{"symbol": <str>, "benchmark": <str>, "interval": <str>, "indicator": <str>, "count": <int>}`
-
----
-
 ### GET /correlations/{symbol}
 
-Get all composite indicators for a symbol versus a benchmark (no filter on `indicator_name`).
+Get composite indicators for a symbol versus a benchmark. Use `?indicator_name=` query param to filter by specific indicator.
 
 **Authentication:** Required.
 
@@ -498,18 +422,29 @@ Get all composite indicators for a symbol versus a benchmark (no filter on `indi
 
 | Parameter | Type | Default | Constraints | Description |
 |-----------|------|---------|-------------|-------------|
-| `interval` | `string` | `"1h"` | None | Candle interval. |
+| `interval` | `string` | `"1h"` | None | Candle interval. Validated against `INTERVALS`. |
+| `indicator_name` | `string \| null` | `null` | None | Filter by composite indicator name (e.g. `corr_btc_30`). If null, returns all. Validated against known indicators. |
 | `benchmark` | `string` | `"BTC/USDT"` | None | Benchmark symbol (matched against `symbol_b`). |
 | `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). Optional. |
 | `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). Optional. |
 | `limit` | `int` | `1000` | `ge=1, le=10000` | Max rows returned. |
 
-**Database query:** Same as the named-indicator correlations endpoint but without `indicator_name` filter. Returns all composite indicator types for the symbol/benchmark/interval. See `get_composite_indicators()` in `database.py`.
+**Validation errors:**
+- Unknown symbol: HTTP `404` with `{"detail": "Unknown symbol: 'FAKE/USDT'. Available: [...]"}`
+- Unknown interval: HTTP `400` with `{"detail": "Unknown interval: '2h'. Available: [...]"}`
+- Unknown indicator_name: HTTP `404` with `{"detail": "Unknown indicator: 'fake'. Available: [...]"}`
 
-**Example request:**
+**Database query:** Queries `composite_indicators` table: `WHERE symbol_a = :symbol AND interval = :interval AND symbol_b = :benchmark` (plus optional `indicator_name` and `timestamp` filters), ordered by `timestamp ASC`, limited to `limit`. See `get_composite_indicators()` in `database.py`.
+
+**Example requests:**
 ```bash
+# All composite indicators for ETH/USDT
 curl -H "X-API-Key: YOUR_KEY" \
   "http://localhost:12020/correlations/ETH/USDT?interval=1h&benchmark=BTC/USDT&limit=500"
+
+# Specific indicator
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:12020/correlations/ETH/USDT?interval=1h&indicator_name=corr_btc_30"
 ```
 
 **Example response:**
@@ -518,23 +453,13 @@ curl -H "X-API-Key: YOUR_KEY" \
   "status": "ok",
   "data": [
     {
-      "indicator_name": "correlation_30d",
-      "module_name": "correlations",
+      "indicator_name": "corr_btc_30",
+      "module_name": "correlation",
       "symbol_a": "ETH/USDT",
       "symbol_b": "BTC/USDT",
       "interval": "1h",
       "timestamp": 1706742000000,
       "value": 0.87,
-      "metadata": null
-    },
-    {
-      "indicator_name": "beta_30d",
-      "module_name": "correlations",
-      "symbol_a": "ETH/USDT",
-      "symbol_b": "BTC/USDT",
-      "interval": "1h",
-      "timestamp": 1706742000000,
-      "value": 1.12,
       "metadata": null
     }
   ],
@@ -542,14 +467,26 @@ curl -H "X-API-Key: YOUR_KEY" \
     "symbol": "ETH/USDT",
     "benchmark": "BTC/USDT",
     "interval": "1h",
-    "count": 2
+    "indicator": "corr_btc_30",
+    "count": 1
   }
 }
 ```
 
-**Response schema:** Same `CompositeIndicatorOut` schema as above.
+**Response schema (`data` array items) -- `CompositeIndicatorOut`:**
 
-**`meta`:** `{"symbol": <str>, "benchmark": <str>, "interval": <str>, "count": <int>}` (no `indicator` field).
+| Field | Type | Nullable | Description |
+|-------|------|----------|-------------|
+| `indicator_name` | `string` | no | Composite indicator identifier (e.g. `"corr_btc_30"`). |
+| `module_name` | `string` | no | Module that computed this indicator. |
+| `symbol_a` | `string` | no | Tracked symbol (e.g. `"ETH/USDT"`). |
+| `symbol_b` | `string` | no | Benchmark symbol (e.g. `"BTC/USDT"`). |
+| `interval` | `string` | no | Candle interval. |
+| `timestamp` | `int` | no | Unix milliseconds. |
+| `value` | `float` | no | Indicator value. |
+| `metadata` | `object \| null` | yes | Arbitrary JSON metadata. Stored as JSON text in DB column `metadata`, deserialized via `get_metadata()`. |
+
+**`meta`:** `{"symbol": <str>, "benchmark": <str>, "interval": <str>, "count": <int>}`. Includes `"indicator": <str>` when `indicator_name` query param is provided.
 
 ---
 
@@ -608,9 +545,9 @@ curl -H "X-API-Key: YOUR_KEY" http://localhost:12020/indicators/available
 
 ---
 
-### GET /indicators/{symbol}/{indicator_name}
+### GET /indicators/{symbol}
 
-Get values for a specific indicator on a symbol.
+Get indicators for a symbol. Use `?indicator_name=` query param to filter by specific indicator.
 
 **Authentication:** Required.
 
@@ -618,24 +555,34 @@ Get values for a specific indicator on a symbol.
 
 | Parameter | Type | Format | Description |
 |-----------|------|--------|-------------|
-| `symbol` | `string` (`:path`) | `BTC/USDT` | Unified symbol. Note: because both `symbol` and `indicator_name` use `:path`, the URL is parsed such that everything before the last path segment is `symbol` and the last segment is `indicator_name`. Example: `/indicators/BTC/USDT/rsi_14` gives `symbol="BTC/USDT"`, `indicator_name="rsi_14"`. |
-| `indicator_name` | `string` | e.g. `rsi_14` | The indicator name to filter by. |
+| `symbol` | `string` (`:path`) | `BTC/USDT` | Unified symbol. |
 
 **Query parameters:**
 
 | Parameter | Type | Default | Constraints | Description |
 |-----------|------|---------|-------------|-------------|
-| `interval` | `string` | `"1h"` | None | Candle interval. |
-| `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). Optional. |
-| `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). Optional. |
+| `interval` | `string` | `"1h"` | None | Candle interval. Validated against `INTERVALS`. |
+| `indicator_name` | `string \| null` | `null` | None | Filter by indicator name (e.g. `rsi_14`, `sma_20`). If null, returns all indicators. Validated against known indicators. |
+| `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). |
+| `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). |
 | `limit` | `int` | `1000` | `ge=1, le=10000` | Max rows returned. |
 
-**Database query:** Queries `indicators` table: `WHERE symbol = :symbol AND interval = :interval AND indicator_name = :indicator_name` (plus optional `timestamp >= :start` and `timestamp <= :end`), ordered by `timestamp ASC`, limited to `limit`. See `get_indicators()` in `database.py` line 304.
+**Validation errors:**
+- Unknown symbol: HTTP `404` with `{"detail": "Unknown symbol: 'FAKE/USDT'. Available: [...]"}`
+- Unknown interval: HTTP `400` with `{"detail": "Unknown interval: '2h'. Available: [...]"}`
+- Unknown indicator_name: HTTP `404` with `{"detail": "Unknown indicator: 'fake'. Available: [...]"}`
 
-**Example request:**
+**Database query:** Queries `indicators` table: `WHERE symbol = :symbol AND interval = :interval` (plus optional `indicator_name` and `timestamp` filters), ordered by `timestamp ASC`, limited to `limit`. See `get_indicators()` in `database.py`.
+
+**Example requests:**
 ```bash
+# All indicators for BTC/USDT
 curl -H "X-API-Key: YOUR_KEY" \
-  "http://localhost:12020/indicators/BTC/USDT/rsi_14?interval=1h&start=1706742000000&end=1706749200000&limit=100"
+  "http://localhost:12020/indicators/BTC/USDT?interval=1h&limit=500"
+
+# Specific indicator
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:12020/indicators/BTC/USDT?interval=1h&indicator_name=rsi_14"
 ```
 
 **Example response:**
@@ -678,78 +625,7 @@ curl -H "X-API-Key: YOUR_KEY" \
 | `value_tertiary` | `float \| null` | yes | Tertiary value (e.g. histogram for MACD). |
 | `metadata` | `object \| null` | yes | Arbitrary JSON metadata. Stored as JSON text in DB column `metadata`, deserialized via `get_metadata()`. |
 
-**`meta`:** `{"symbol": <str>, "interval": <str>, "indicator": <str>, "count": <int>}`
-
----
-
-### GET /indicators/{symbol}
-
-Get all indicators for a symbol (no filter on `indicator_name`).
-
-**Authentication:** Required.
-
-**Path parameters:**
-
-| Parameter | Type | Format | Description |
-|-----------|------|--------|-------------|
-| `symbol` | `string` (`:path`) | `BTC/USDT` | Unified symbol. |
-
-**Query parameters:**
-
-| Parameter | Type | Default | Constraints | Description |
-|-----------|------|---------|-------------|-------------|
-| `interval` | `string` | `"1h"` | None | Candle interval. |
-| `start` | `int \| null` | `null` | None | Start timestamp unix ms (inclusive). |
-| `end` | `int \| null` | `null` | None | End timestamp unix ms (inclusive). |
-| `limit` | `int` | `1000` | `ge=1, le=10000` | Max rows returned. |
-
-**Database query:** Same as the named-indicator endpoint but without `indicator_name` filter. Returns all indicator types for the symbol/interval. See `get_indicators()` in `database.py` line 304.
-
-**Example request:**
-```bash
-curl -H "X-API-Key: YOUR_KEY" \
-  "http://localhost:12020/indicators/BTC/USDT?interval=1h&limit=500"
-```
-
-**Example response:**
-```json
-{
-  "status": "ok",
-  "data": [
-    {
-      "indicator_name": "sma_20",
-      "module_name": "moving_averages",
-      "symbol": "BTC/USDT",
-      "interval": "1h",
-      "timestamp": 1706742000000,
-      "value": 43200.0,
-      "value_secondary": null,
-      "value_tertiary": null,
-      "metadata": null
-    },
-    {
-      "indicator_name": "rsi_14",
-      "module_name": "rsi",
-      "symbol": "BTC/USDT",
-      "interval": "1h",
-      "timestamp": 1706742000000,
-      "value": 62.5,
-      "value_secondary": null,
-      "value_tertiary": null,
-      "metadata": null
-    }
-  ],
-  "meta": {
-    "symbol": "BTC/USDT",
-    "interval": "1h",
-    "count": 2
-  }
-}
-```
-
-**Response schema:** Same `IndicatorOut` schema as above.
-
-**`meta`:** `{"symbol": <str>, "interval": <str>, "count": <int>}` (no `indicator` field).
+**`meta`:** `{"symbol": <str>, "interval": <str>, "count": <int>}`. Includes `"indicator": <str>` when `indicator_name` query param is provided.
 
 ---
 
@@ -770,7 +646,10 @@ FastAPI returns errors as:
 | Code | Condition | Detail |
 |------|-----------|--------|
 | `400` | Missing required `start`/`end` on `GET /ohlcv/{symbol}` | `"Both start and end query params are required."` |
+| `400` | Unknown interval | `"Unknown interval: '2h'. Available: ['1d', '1h', '1m', '15m', '5m']"` |
 | `403` | Invalid or missing API key (when `MA_API_KEY` is set) | `"Invalid or missing API key"` |
+| `404` | Unknown symbol | `"Unknown symbol: 'FAKE/USDT'. Available: [...]"` |
+| `404` | Unknown indicator name | `"Unknown indicator: 'fake'. Available: [...]"` |
 | `422` | Validation error (e.g. `limit` out of range, wrong type) | FastAPI auto-generated validation error body (array of error objects with `loc`, `msg`, `type` fields). |
 
 **422 validation error example:**
@@ -885,7 +764,7 @@ FastAPI matches routes in declaration order. If you add a route like `/indicator
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MA_PORT` | `12020` | API server port. |
-| `MA_DB_PATH` | `data/market_analysis.db` | SQLite database file path. |
+| `MA_DATABASE_URL` | `postgresql://ma:ma@localhost:5432/market_analysis` | Database URL (PostgreSQL prod, `sqlite:///path` tests). |
 | `MA_API_KEY` | `""` (empty = auth disabled) | API key for `X-API-Key` header. |
 | `MA_LOG_LEVEL` | `INFO` | Logging level. |
 | `MA_BACKFILL_DAYS` | `30` | Days of historical data to backfill. |

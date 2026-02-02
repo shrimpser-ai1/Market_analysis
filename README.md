@@ -11,7 +11,7 @@ Tracks 20 trading pairs x 4 exchanges x 5 intervals. Computes SMA, EMA, RSI, MAC
 **ASGI app object**: `market_analysis.main:app`
 
 Startup sequence (inside `lifespan()` async context manager):
-1. `get_engine()` -- creates singleton SQLAlchemy engine, sets WAL mode + busy_timeout=5000, runs `Base.metadata.create_all()` to create all 5 tables if missing
+1. `get_engine()` -- creates singleton SQLAlchemy engine (PostgreSQL in prod, SQLite in tests), sets WAL mode + busy_timeout for SQLite, runs `Base.metadata.create_all()` to create all 5 tables if missing
 2. `create_scheduler()` -- builds `BackgroundScheduler(timezone="UTC")`, adds collection/indicator/correlation/optimize jobs
 3. `scheduler.start()` -- begins background job execution
 4. On shutdown: `scheduler.shutdown(wait=False)`
@@ -33,8 +33,8 @@ Exchange REST APIs (aiohttp, async)
   - Updates collection_state table with newest/oldest timestamps
        │
        ▼
-  SQLite Database (WAL mode, busy_timeout=5000)
-  ├── ohlcv_candles         (OHLCV data, INSERT OR REPLACE, batch 500)
+  PostgreSQL Database (prod) / SQLite (tests)
+  ├── ohlcv_candles         (OHLCV data, upsert ON CONFLICT, batch 500)
   ├── collection_state      (progress tracking per series)
   ├── indicators            (computed single-symbol indicators)
   ├── composite_indicators  (cross-symbol indicators like correlation)
@@ -43,25 +43,25 @@ Exchange REST APIs (aiohttp, async)
        ▼
   modules/engine.py: run_module_all() / run_correlation_module()
   - Fetches latest 500 candles -> numpy arrays -> module.compute()
-  - Saves IndicatorOutput list to DB via INSERT OR REPLACE
+  - Saves IndicatorOutput list to DB via upsert (ON CONFLICT DO UPDATE)
        │
        ▼
   FastAPI REST API (port 12020, optional X-API-Key auth)
-  - 9 endpoints returning ApiResponse envelope
+  - 7 endpoints returning ApiResponse envelope
 ```
 
 ## Project Structure
 
 ```
 Market_analysis/
-├── docker-compose.yml              # Single service, port 12020, volume ./data:/app/data
-├── Dockerfile                      # python:3.11-slim, non-root user "app"
+├── docker-compose.yml              # PostgreSQL + app service, port 12020
+├── Dockerfile                      # python:3.11-slim, libpq-dev, non-root user "app"
 ├── requirements.txt                # 8 dependencies
 ├── market_analysis/
 │   ├── __init__.py
 │   ├── main.py                     # Entry point: FastAPI app + lifespan (scheduler start/stop)
 │   ├── config.py                   # All env vars, exchange configs, rate limits, symbol formats
-│   ├── api.py                      # FastAPI router: 9 endpoints, Pydantic response models
+│   ├── api.py                      # FastAPI router: 7 endpoints, Pydantic response models
 │   ├── scheduler.py                # APScheduler factory + job wrappers (sync->async bridge)
 │   ├── core/
 │   │   ├── base_collector.py       # ABC: rate limiting, retry, symbol/interval normalization
@@ -92,8 +92,7 @@ Market_analysis/
 │   ├── backfill.py                # Historical backfill: python -m scripts.backfill --all --days 30
 │   ├── full_history.py            # Full history: python -m scripts.full_history --exchange binance --symbol BTC/USDT --interval 1d
 │   └── gap_detector.py            # Gap detection: python -m scripts.gap_detector --all
-├── data/
-│   └── market_analysis.db         # SQLite database (Docker volume mount)
+├── data/                           # Local dev data (PostgreSQL uses Docker volume)
 └── tests/                         # 184 tests total, all use temp SQLite + mocked HTTP
     ├── test_api.py                # 12 tests: endpoints, auth
     ├── test_collectors.py         # 20 tests: normalization, parsing
@@ -111,7 +110,8 @@ All defined in `market_analysis/config.py` as module-level constants.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `MA_PORT` | `int` | `12020` | Uvicorn server port |
-| `MA_DB_PATH` | `str` | `"data/market_analysis.db"` | SQLite database file path (relative or absolute) |
+| `MA_DATABASE_URL` | `str` | `"postgresql://ma:ma@localhost:5432/market_analysis"` | Database connection URL (PostgreSQL for prod, `sqlite:///path` for tests) |
+| `MA_INDICATOR_INTERVALS` | `str` | `"1h,1d"` | Comma-separated intervals for indicator/correlation computation |
 | `MA_API_KEY` | `str` | `""` (empty = auth disabled) | API key for `X-API-Key` header validation |
 | `MA_LOG_LEVEL` | `str` | `"INFO"` | Python logging level (DEBUG, INFO, WARNING, ERROR) |
 | `MA_BACKFILL_DAYS` | `int` | `30` | Initial backfill depth in days when no collection state exists |
@@ -145,7 +145,7 @@ Exchange-specific collector notes:
 
 ## Database Schema
 
-SQLite with WAL journal mode. `busy_timeout=5000ms`. File at `MA_DB_PATH`. Tables auto-created on first `get_engine()` call via SQLAlchemy `Base.metadata.create_all()`.
+PostgreSQL 16 in production (via `MA_DATABASE_URL`). SQLite with WAL mode for tests. Tables auto-created on first `get_engine()` call via SQLAlchemy `Base.metadata.create_all()`. Dual-backend upsert: `ON CONFLICT DO UPDATE` (PostgreSQL) / `INSERT OR REPLACE` (SQLite).
 
 Defined in `market_analysis/core/models.py`. All models inherit from `Base(DeclarativeBase)`.
 
@@ -248,13 +248,13 @@ All jobs use `max_instances=1` and `coalesce=True`. Scheduler timezone is UTC.
 | `collect_okx` | `collect_okx()` | cron | every minute at second=15 | 30s |
 | `collect_gateio` | `collect_gateio()` | cron | every minute at second=25 | 30s |
 | `collect_bybit` | `collect_bybit()` | cron | every minute at second=35 | 30s |
-| `compute_indicators` | `compute_indicators()` | cron | every 5 min at second=50 | 120s |
-| `compute_correlations` | `compute_correlations()` | cron | every 15 min at second=55 | 300s |
+| `compute_indicators` | `compute_indicators()` | cron | every hour at minute=5 | 120s |
+| `compute_correlations` | `compute_correlations()` | cron | every 4 hours at minute=10 | 300s |
 | `db_optimize` | `db_optimize()` | cron | daily at 03:00 UTC | 600s |
 
 Collection jobs only run for exchanges listed in `EXCHANGES_ENABLED`. Each collection job calls `asyncio.run(_collect_exchange(exchange))` -- this iterates all symbols x all intervals and calls `fetch_candles()` then `upsert_candles()`.
 
-The `compute_indicators()` job iterates `STANDARD_MODULES` (8 modules) and calls `run_module_all(module)` which runs the module across all symbols x intervals. The `compute_correlations()` job iterates `CORRELATION_MODULES` (1 module) and calls `run_correlation_module(module)` with `benchmark_symbol="BTC/USDT"`.
+The `compute_indicators()` job iterates `STANDARD_MODULES` (8 modules) and calls `run_module_all(module, intervals=INDICATOR_INTERVALS)` which runs the module across all symbols x indicator intervals (`1h`, `1d`). The `compute_correlations()` job iterates `CORRELATION_MODULES` (1 module) and calls `run_correlation_module(module, intervals=INDICATOR_INTERVALS)` with `benchmark_symbol="BTC/USDT"`.
 
 ## Technical Indicators
 
@@ -323,13 +323,13 @@ Singleton engine pattern via `get_engine()`. Key functions:
 |----------|-----------|-------|
 | `get_engine()` | `-> Engine` | Creates singleton, sets WAL+busy_timeout, creates tables |
 | `get_session()` | `-> Session` | New session from factory |
-| `upsert_candles(candles: list[OHLCVCandle])` | `-> int` | INSERT OR REPLACE, batch size 500 |
+| `upsert_candles(candles: list[OHLCVCandle])` | `-> int` | Upsert (ON CONFLICT DO UPDATE), batch size 500 |
 | `get_candles(symbol, interval, start_time, end_time, exchange?, limit=1000, offset=0)` | `-> list[OHLCVCandleRow]` | Ascending by open_time |
 | `get_latest_candles(symbol, interval, limit=100, exchange?)` | `-> list[OHLCVCandleRow]` | Descending query, reversed to chronological |
-| `upsert_collection_state(exchange, symbol, interval, oldest, newest, total, status, error?)` | `-> None` | INSERT OR REPLACE |
+| `upsert_collection_state(exchange, symbol, interval, oldest, newest, total, status, error?)` | `-> None` | Upsert (ON CONFLICT DO UPDATE) |
 | `get_collection_state(exchange, symbol, interval)` | `-> CollectionStateRow \| None` | |
 | `get_all_collection_states()` | `-> list[CollectionStateRow]` | |
-| `upsert_indicator(result: IndicatorResult)` | `-> None` | Single row INSERT OR REPLACE |
+| `upsert_indicator(result: IndicatorResult)` | `-> None` | Single row upsert (ON CONFLICT DO UPDATE) |
 | `get_indicators(symbol, interval, indicator_name?, start?, end?, limit=1000)` | `-> list[IndicatorRow]` | Ascending by timestamp |
 | `count_candles()` | `-> int` | |
 | `count_rows()` | `-> dict[str, int]` | Row counts for all 5 tables |
@@ -362,20 +362,18 @@ Defined in `market_analysis/api.py`. All endpoints use `Depends(verify_api_key)`
 | GET | `/status` | -- | `list[CollectionStateOut]` | All collection states |
 | GET | `/ohlcv/{symbol}/latest` | `interval` (default `"1h"`), `limit` (1-5000, default 100), `exchange` (optional) | `list[CandleOut]` | Symbol is path param, URL-encode `/` as `%2F` |
 | GET | `/ohlcv/{symbol}` | `interval`, `start` (required, unix ms), `end` (required, unix ms), `exchange`, `limit` (1-10000, default 1000), `offset` (default 0) | `list[CandleOut]` | 400 if start/end missing |
-| GET | `/correlations/{symbol}/{indicator_name}` | `interval` (default `"1h"`), `benchmark` (default `"BTC/USDT"`), `start`, `end`, `limit` (1-10000, default 1000) | `list[CompositeIndicatorOut]` | Specific composite indicator vs benchmark |
-| GET | `/correlations/{symbol}` | `interval`, `benchmark` (default `"BTC/USDT"`), `start`, `end`, `limit` | `list[CompositeIndicatorOut]` | All composite indicators for symbol vs benchmark |
+| GET | `/correlations/{symbol}` | `interval`, `indicator_name` (optional), `benchmark` (default `"BTC/USDT"`), `start`, `end`, `limit` (1-10000, default 1000) | `list[CompositeIndicatorOut]` | Composite indicators for symbol vs benchmark. Use `?indicator_name=corr_btc_30` to filter. |
 | GET | `/indicators/available` | -- | `list[AvailableIndicator]` | From module_registry table |
-| GET | `/indicators/{symbol}/{indicator_name}` | `interval` (default `"1h"`), `start`, `end`, `limit` (1-10000, default 1000) | `list[IndicatorOut]` | |
-| GET | `/indicators/{symbol}` | `interval`, `start`, `end`, `limit` | `list[IndicatorOut]` | All indicators for symbol |
+| GET | `/indicators/{symbol}` | `interval`, `indicator_name` (optional), `start`, `end`, `limit` (1-10000, default 1000) | `list[IndicatorOut]` | All indicators for symbol. Use `?indicator_name=rsi_14` to filter. |
 
 Symbol path parameter uses `:path` converter, so `BTC/USDT` works as `BTC%2FUSDT` in URLs.
 
 **Example requests:**
 ```bash
 curl "http://localhost:12020/ohlcv/BTC%2FUSDT/latest?interval=1h&limit=100"
-curl "http://localhost:12020/indicators/ETH%2FUSDT/rsi_14?interval=1h"
+curl "http://localhost:12020/indicators/ETH%2FUSDT?interval=1h&indicator_name=rsi_14"
 curl "http://localhost:12020/indicators/SOL%2FUSDT?interval=1h&limit=500"
-curl "http://localhost:12020/correlations/ETH%2FUSDT/corr_btc_30?interval=1h"
+curl "http://localhost:12020/correlations/ETH%2FUSDT?interval=1h&indicator_name=corr_btc_30"
 curl "http://localhost:12020/correlations/SOL%2FUSDT?interval=1h&benchmark=BTC%2FUSDT"
 ```
 
@@ -386,7 +384,7 @@ From `requirements.txt`:
 fastapi>=0.109.0
 uvicorn>=0.27.0
 sqlalchemy>=2.0.25
-aiosqlite>=0.19.0
+psycopg2-binary>=2.9.9
 aiohttp>=3.9.0
 apscheduler>=3.10.4
 numpy>=1.26.0
@@ -421,7 +419,7 @@ modules/engine.py
   └── modules.base_module.{BaseModule, IndicatorOutput}
 
 core/database.py
-  ├── config.MA_DB_PATH
+  ├── config.MA_DATABASE_URL
   ├── core.models.{Base, all 5 Row classes}
   └── core.types.{OHLCVCandle, IndicatorResult, CompositeIndicatorResult}
 ```

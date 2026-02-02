@@ -266,7 +266,7 @@ class TestSaveOutputs(unittest.TestCase):
         self.assertAlmostEqual(row0[5], 50.0)        # value
 
     def test_upsert_no_duplicate(self):
-        """INSERT OR REPLACE should overwrite on same PK, not duplicate."""
+        """Upsert should overwrite on same PK, not duplicate."""
         out1 = [IndicatorOutput(name="rsi_14", timestamp=1000, value=70.0)]
         out2 = [IndicatorOutput(name="rsi_14", timestamp=1000, value=72.0)]
 

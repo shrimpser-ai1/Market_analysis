@@ -9,7 +9,7 @@
 
 ## 1. Цель
 
-Самостоятельный аналитический сервис для сбора OHLCV-свечей с криптобирж, хранения в SQLite и расчёта технических индикаторов через модульную систему.
+Самостоятельный аналитический сервис для сбора OHLCV-свечей с криптобирж, хранения в PostgreSQL (SQLite для тестов) и расчёта технических индикаторов через модульную систему.
 
 **Ключевые свойства:**
 - Независимый от других микросервисов платформы
@@ -26,11 +26,11 @@ Exchange REST APIs (Binance, OKX, Gate.io, Bybit)
         ↓ (OHLCV 1m/5m/15m/1h)
     Collectors (per-exchange, BaseOHLCVCollector)
         ↓
-    SQLite DB (ohlcv_candles, WAL mode)
+    PostgreSQL DB (ohlcv_candles, ON CONFLICT upsert)
         ↓
     Analytics Modules (pluggable: MA, RSI, MACD, BB, volatility, correlation)
         ↓
-    SQLite DB (indicators, composite_indicators)
+    PostgreSQL DB (indicators, composite_indicators)
         ↓
     FastAPI REST API (port 12020)
 ```
@@ -54,7 +54,7 @@ Exchange REST APIs (Binance, OKX, Gate.io, Bybit)
 
 ---
 
-## 4. Database Schema (SQLite, WAL mode)
+## 4. Database Schema (PostgreSQL 16, SQLite for tests)
 
 ### 4.1 ohlcv_candles
 
@@ -200,7 +200,7 @@ Market_analysis/
 │       ├── symbol_normalizer.py
 │       ├── time_utils.py
 │       └── logging_config.py
-├── data/                      # SQLite files (Docker volume)
+├── data/                      # Local dev data (PostgreSQL uses Docker volume)
 ├── scripts/
 │   ├── backfill.py
 │   └── gap_detector.py
@@ -237,7 +237,7 @@ Market_analysis/
 | Method | Path | Params | Описание |
 |--------|------|--------|----------|
 | GET | `/indicators/{symbol}` | interval, start, end | Все индикаторы для символа |
-| GET | `/indicators/{symbol}/{indicator_name}` | interval, limit, start, end | Конкретный индикатор |
+| GET | `/indicators/{symbol}?indicator_name=X` | interval, indicator_name, limit, start, end | Все или конкретный индикатор |
 | GET | `/indicators/available` | — | Список доступных индикаторов |
 
 ### 6.4 Modules
@@ -391,11 +391,12 @@ jobs:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MA_PORT` | 12020 | API port |
-| `MA_DB_PATH` | data/market_analysis.db | SQLite path |
+| `MA_DATABASE_URL` | postgresql://ma:ma@localhost:5432/market_analysis | Database URL (PostgreSQL prod, sqlite:/// tests) |
 | `MA_API_KEY` | — | API key (optional) |
 | `MA_EXCHANGES` | binance,okx,gateio,bybit | Enabled exchanges |
 | `MA_SYMBOLS` | BTC/USDT,ETH/USDT,... | Symbols list |
-| `MA_INTERVALS` | 1m,5m,15m,1h | Intervals |
+| `MA_INTERVALS` | 1m,5m,15m,1h,1d | Candle collection intervals |
+| `MA_INDICATOR_INTERVALS` | 1h,1d | Indicator computation intervals |
 | `MA_BACKFILL_DAYS` | 30 | Initial backfill depth |
 | `MA_LOG_LEVEL` | INFO | Logging level |
 | `MA_MODULES` | all | Comma-separated enabled modules |
@@ -422,7 +423,7 @@ NEAR/USDT, APT/USDT, ARB/USDT, OP/USDT, SUI/USDT
 | **Total** | **1,848** | **591,360** | **17.7M** |
 
 **DB Size estimate:** ~3-5 GB after 30 days (с индексами)
-**WAL mode** для concurrent read/write без блокировок
+**PostgreSQL** для concurrent read/write без блокировок
 
 ---
 
@@ -464,7 +465,7 @@ CMD ["python", "-m", "market_analysis.main"]
 fastapi>=0.109.0
 uvicorn>=0.27.0
 sqlalchemy>=2.0.25
-aiosqlite>=0.19.0
+psycopg2-binary>=2.9.9
 aiohttp>=3.9.0
 apscheduler>=3.10.4
 numpy>=1.26.0
@@ -477,7 +478,7 @@ pydantic>=2.5.0
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| SQLite lock contention at 460K rows/day | Medium | WAL mode, batch inserts (500/tx), staggered collection |
+| DB write contention at 460K rows/day | Medium | PostgreSQL ON CONFLICT upsert, batch inserts (500/tx), staggered collection |
 | Exchange API changes | Low | Abstract base collector, per-exchange adapters |
 | Rate limit violations | Medium | AsyncRateLimiter per exchange, exponential backoff |
 | Gap in data after downtime | Medium | Gap detector (6h cron), auto-backfill |
@@ -493,7 +494,7 @@ pydantic>=2.5.0
 - Order book / trade data
 - Alerting / notifications
 - Web UI / dashboard
-- Multi-DB support (PostgreSQL, ClickHouse)
+- ClickHouse for analytics workloads
 - Authentication beyond API key
 - Horizontal scaling / multi-instance
 

@@ -13,7 +13,7 @@ import unittest
 _tmp_dir = tempfile.mkdtemp()
 os.environ["MA_DATABASE_URL"] = "sqlite:///" + os.path.join(_tmp_dir, "test_api.db")
 
-from market_analysis.core.types import OHLCVCandle
+from market_analysis.core.types import OHLCVCandle, IndicatorResult
 from market_analysis.core.models import Base
 
 try:
@@ -21,6 +21,7 @@ try:
         get_engine,
         upsert_candles,
         upsert_collection_state,
+        upsert_indicator,
     )
     _db_available = True
 except ImportError:
@@ -220,6 +221,149 @@ class TestOHLCVLatestEndpoint(unittest.TestCase):
         candles = body.get("data", [])
         expected_newest = 1700000000000 + 9 * 3600000
         self.assertEqual(candles[-1]["open_time"], expected_newest)
+
+
+@unittest.skipUnless(_api_available and _db_available, "api or database module not available yet")
+class TestIndicatorsEndpoint(unittest.TestCase):
+    """GET /indicators/{symbol} returns indicator data with optional filtering."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _engine = get_engine()
+        Base.metadata.drop_all(_engine)
+        Base.metadata.create_all(_engine)
+        for i in range(5):
+            upsert_indicator(IndicatorResult(
+                indicator_name="rsi_14",
+                module_name="rsi",
+                symbol="BTC/USDT",
+                interval="1h",
+                timestamp=1700000000000 + i * 3600000,
+                value=50.0 + i,
+            ))
+            upsert_indicator(IndicatorResult(
+                indicator_name="sma_20",
+                module_name="moving_averages",
+                symbol="BTC/USDT",
+                interval="1h",
+                timestamp=1700000000000 + i * 3600000,
+                value=45000.0 + i * 100,
+            ))
+        cls.client = TestClient(app)
+
+    def test_indicators_returns_200(self) -> None:
+        resp = self.client.get(
+            "/indicators/BTC%2FUSDT",
+            params={"interval": "1h"},
+        )
+        self.assertEqual(resp.status_code, 200)
+
+    def test_indicators_returns_all(self) -> None:
+        resp = self.client.get(
+            "/indicators/BTC%2FUSDT",
+            params={"interval": "1h"},
+        )
+        body = resp.json()
+        data = body.get("data", [])
+        self.assertEqual(len(data), 10)  # 5 rsi + 5 sma
+
+    def test_indicators_filter_by_name(self) -> None:
+        resp = self.client.get(
+            "/indicators/BTC%2FUSDT",
+            params={"interval": "1h", "indicator_name": "rsi_14"},
+        )
+        body = resp.json()
+        data = body.get("data", [])
+        self.assertEqual(len(data), 5)
+        for row in data:
+            self.assertEqual(row["indicator_name"], "rsi_14")
+
+    def test_indicators_unknown_symbol_returns_404(self) -> None:
+        resp = self.client.get(
+            "/indicators/FAKE%2FUSDT",
+            params={"interval": "1h"},
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertIn("Unknown symbol", resp.json()["detail"])
+
+    def test_indicators_unknown_interval_returns_400(self) -> None:
+        resp = self.client.get(
+            "/indicators/BTC%2FUSDT",
+            params={"interval": "2h"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("Unknown interval", resp.json()["detail"])
+
+    def test_indicators_unknown_indicator_returns_404(self) -> None:
+        resp = self.client.get(
+            "/indicators/BTC%2FUSDT",
+            params={"interval": "1h", "indicator_name": "fake_99"},
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertIn("Unknown indicator", resp.json()["detail"])
+
+
+@unittest.skipUnless(_api_available and _db_available, "api or database module not available yet")
+class TestCorrelationsEndpoint(unittest.TestCase):
+    """GET /correlations/{symbol} returns composite indicator data."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from market_analysis.core.database import get_engine as _ge
+        from sqlalchemy import text
+
+        _engine = _ge()
+        Base.metadata.drop_all(_engine)
+        Base.metadata.create_all(_engine)
+        # Seed composite_indicators directly via raw SQL
+        from market_analysis.core.database import _composite_upsert_sql
+        with _engine.begin() as conn:
+            for i in range(3):
+                conn.execute(text(_composite_upsert_sql), {
+                    "indicator_name": "corr_btc_30",
+                    "module_name": "correlation",
+                    "symbol_a": "ETH/USDT",
+                    "symbol_b": "BTC/USDT",
+                    "interval": "1h",
+                    "timestamp": 1700000000000 + i * 3600000,
+                    "value": 0.85 + i * 0.01,
+                    "metadata": None,
+                })
+        cls.client = TestClient(app)
+
+    def test_correlations_returns_200(self) -> None:
+        resp = self.client.get(
+            "/correlations/ETH%2FUSDT",
+            params={"interval": "1h"},
+        )
+        self.assertEqual(resp.status_code, 200)
+
+    def test_correlations_returns_data(self) -> None:
+        resp = self.client.get(
+            "/correlations/ETH%2FUSDT",
+            params={"interval": "1h"},
+        )
+        body = resp.json()
+        data = body.get("data", [])
+        self.assertEqual(len(data), 3)
+
+    def test_correlations_filter_by_indicator(self) -> None:
+        resp = self.client.get(
+            "/correlations/ETH%2FUSDT",
+            params={"interval": "1h", "indicator_name": "corr_btc_30"},
+        )
+        body = resp.json()
+        data = body.get("data", [])
+        self.assertEqual(len(data), 3)
+        self.assertIn("indicator", body["meta"])
+
+    def test_correlations_unknown_symbol_returns_404(self) -> None:
+        resp = self.client.get(
+            "/correlations/FAKE%2FUSDT",
+            params={"interval": "1h"},
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertIn("Unknown symbol", resp.json()["detail"])
 
 
 if __name__ == "__main__":
