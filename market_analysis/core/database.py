@@ -190,6 +190,57 @@ def get_latest_candles(
 
 
 # ---------------------------------------------------------------------------
+# Mark Price (aggregated across exchanges)
+# ---------------------------------------------------------------------------
+
+
+def get_mark_price_candles(
+    symbol: str,
+    interval: str,
+    limit: int = 500,
+) -> list[dict]:
+    """Return mark price candles: AVG(OHLC), SUM(volume) across all exchanges.
+
+    Groups by (symbol, interval, open_time). Returns dicts with keys:
+    open_time, open, high, low, close, volume — sorted by open_time ASC.
+    """
+    engine = get_engine()
+    sql = text(
+        "SELECT open_time, "
+        "  AVG(open) AS open, "
+        "  AVG(high) AS high, "
+        "  AVG(low) AS low, "
+        "  AVG(close) AS close, "
+        "  SUM(volume) AS volume "
+        "FROM ohlcv_candles "
+        "WHERE symbol = :symbol AND interval = :interval "
+        "GROUP BY open_time "
+        "ORDER BY open_time DESC "
+        "LIMIT :limit"
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(sql, {
+            "symbol": symbol,
+            "interval": interval,
+            "limit": limit,
+        }).fetchall()
+
+    # Reverse to chronological order
+    rows.reverse()
+    return [
+        {
+            "open_time": r[0],
+            "open": r[1],
+            "high": r[2],
+            "low": r[3],
+            "close": r[4],
+            "volume": r[5],
+        }
+        for r in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Collection State
 # ---------------------------------------------------------------------------
 

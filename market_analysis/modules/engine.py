@@ -10,7 +10,12 @@ import numpy as np
 from sqlalchemy import text
 
 from market_analysis.config import SYMBOLS, INTERVALS
-from market_analysis.core.database import get_engine as get_db_engine, get_latest_candles, UPSERT_BATCH_SIZE
+from market_analysis.core.database import (
+    get_engine as get_db_engine,
+    get_latest_candles,
+    get_mark_price_candles,
+    UPSERT_BATCH_SIZE,
+)
 from market_analysis.modules.base_module import BaseModule, IndicatorOutput
 
 logger = logging.getLogger(__name__)
@@ -37,6 +42,29 @@ def _candles_to_arrays(candle_rows: list) -> tuple[
         lows[i] = c.low
         closes[i] = c.close
         volumes[i] = c.volume
+
+    return open_times, opens, highs, lows, closes, volumes
+
+
+def _mark_candles_to_arrays(candle_dicts: list[dict]) -> tuple[
+    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
+]:
+    """Convert mark price dicts to numpy arrays."""
+    n = len(candle_dicts)
+    open_times = np.empty(n, dtype=np.int64)
+    opens = np.empty(n, dtype=np.float64)
+    highs = np.empty(n, dtype=np.float64)
+    lows = np.empty(n, dtype=np.float64)
+    closes = np.empty(n, dtype=np.float64)
+    volumes = np.empty(n, dtype=np.float64)
+
+    for i, c in enumerate(candle_dicts):
+        open_times[i] = c["open_time"]
+        opens[i] = c["open"]
+        highs[i] = c["high"]
+        lows[i] = c["low"]
+        closes[i] = c["close"]
+        volumes[i] = c["volume"]
 
     return open_times, opens, highs, lows, closes, volumes
 
@@ -137,25 +165,27 @@ def run_module(
     module: BaseModule,
     symbol: str,
     interval: str,
-    exchange: str | None = None,
     lookback: int = LOOKBACK_CANDLES,
 ) -> int:
-    """Run a single module for one symbol/interval. Returns indicators saved."""
-    candles = get_latest_candles(
+    """Run a single module for one symbol/interval using mark price.
+
+    Mark price = AVG(OHLC) across all exchanges, SUM(volume).
+    Returns number of indicator values saved.
+    """
+    candles = get_mark_price_candles(
         symbol=symbol,
         interval=interval,
         limit=lookback,
-        exchange=exchange,
     )
 
     if len(candles) < module.min_candles:
         logger.debug(
-            "Not enough candles for %s on %s %s (%d < %d)",
+            "Not enough mark candles for %s on %s %s (%d < %d)",
             module.module_name, symbol, interval, len(candles), module.min_candles,
         )
         return 0
 
-    open_times, opens, highs, lows, closes, volumes = _candles_to_arrays(candles)
+    open_times, opens, highs, lows, closes, volumes = _mark_candles_to_arrays(candles)
 
     try:
         outputs = module.compute(open_times, opens, highs, lows, closes, volumes)
@@ -177,16 +207,15 @@ def run_module_all(
     module: BaseModule,
     symbols: list[str] | None = None,
     intervals: list[str] | None = None,
-    exchange: str | None = None,
 ) -> int:
-    """Run a module across all symbols and intervals."""
+    """Run a module across all symbols and intervals using mark price."""
     symbols = symbols or SYMBOLS
     intervals = intervals or INTERVALS
     total = 0
 
     for symbol in symbols:
         for interval in intervals:
-            total += run_module(module, symbol, interval, exchange=exchange)
+            total += run_module(module, symbol, interval)
 
     return total
 
@@ -196,44 +225,41 @@ def run_correlation_module(
     benchmark_symbol: str = "BTC/USDT",
     symbols: list[str] | None = None,
     intervals: list[str] | None = None,
-    exchange: str | None = None,
     lookback: int = LOOKBACK_CANDLES,
 ) -> int:
-    """Run correlation module: compare each symbol against benchmark.
+    """Run correlation module using mark price candles.
 
-    Skips symbol == benchmark_symbol.
+    Compares each symbol against benchmark. Skips symbol == benchmark_symbol.
     """
     symbols = symbols or SYMBOLS
     intervals = intervals or INTERVALS
     total = 0
 
     for interval in intervals:
-        bench_candles = get_latest_candles(
+        bench_candles = get_mark_price_candles(
             symbol=benchmark_symbol,
             interval=interval,
             limit=lookback,
-            exchange=exchange,
         )
         if len(bench_candles) < module.min_candles:
             continue
 
-        bench_times, _, _, _, bench_closes, _ = _candles_to_arrays(bench_candles)
+        bench_times, _, _, _, bench_closes, _ = _mark_candles_to_arrays(bench_candles)
         bench_map = dict(zip(bench_times.tolist(), bench_closes.tolist()))
 
         for symbol in symbols:
             if symbol == benchmark_symbol:
                 continue
 
-            candles = get_latest_candles(
+            candles = get_mark_price_candles(
                 symbol=symbol,
                 interval=interval,
                 limit=lookback,
-                exchange=exchange,
             )
             if len(candles) < module.min_candles:
                 continue
 
-            sym_times, _, _, _, sym_closes, _ = _candles_to_arrays(candles)
+            sym_times, _, _, _, sym_closes, _ = _mark_candles_to_arrays(candles)
 
             # Align: only timestamps present in both
             aligned_times = []

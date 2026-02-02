@@ -62,12 +62,35 @@ def _make_candle(open_time: int, o: float, h: float, l: float, c: float, v: floa
     )
 
 
+def _make_candle_dict(open_time: int, o: float, h: float, l: float, c: float, v: float):
+    """Return a dict matching get_mark_price_candles output."""
+    return {
+        "open_time": open_time, "open": o, "high": h, "low": l, "close": c, "volume": v,
+    }
+
+
 def _make_candles(n: int, base_time: int = 1_000_000, base_price: float = 100.0):
     """Generate n candle-like objects with incrementing timestamps and prices."""
     candles = []
     for i in range(n):
         price = base_price + i * 0.5
         candles.append(_make_candle(
+            open_time=base_time + i * 60_000,
+            o=price,
+            h=price + 1.0,
+            l=price - 1.0,
+            c=price + 0.25,
+            v=1000.0 + i,
+        ))
+    return candles
+
+
+def _make_mark_candles(n: int, base_time: int = 1_000_000, base_price: float = 100.0):
+    """Generate n mark price candle dicts."""
+    candles = []
+    for i in range(n):
+        price = base_price + i * 0.5
+        candles.append(_make_candle_dict(
             open_time=base_time + i * 60_000,
             o=price,
             h=price + 1.0,
@@ -368,13 +391,13 @@ class TestRunModule(unittest.TestCase):
     def tearDown(self):
         self._mem_engine.dispose()
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_saves_indicators_with_real_module(self, mock_engine, mock_candles):
+    def test_saves_indicators_with_real_module(self, mock_engine, mock_mark):
         from market_analysis.modules.moving_averages import MovingAveragesModule
 
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = _make_candles(250)
+        mock_mark.return_value = _make_mark_candles(250)
 
         module = MovingAveragesModule()
         saved = run_module(module, "BTC/USDT", "1h")
@@ -385,30 +408,29 @@ class TestRunModule(unittest.TestCase):
             count = conn.execute(text("SELECT COUNT(*) FROM indicators")).scalar()
         self.assertEqual(count, saved)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_too_few_candles_returns_zero(self, mock_engine, mock_candles):
+    def test_too_few_candles_returns_zero(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = _make_candles(1)  # TinyModule needs >=2
+        mock_mark.return_value = _make_mark_candles(1)  # TinyModule needs >=2
 
         saved = run_module(_TinyModule(), "BTC/USDT", "1h")
         self.assertEqual(saved, 0)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_module_exception_returns_zero(self, mock_engine, mock_candles):
+    def test_module_exception_returns_zero(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = _make_candles(5)
+        mock_mark.return_value = _make_mark_candles(5)
 
         saved = run_module(_ExplodingModule(), "BTC/USDT", "1h")
         self.assertEqual(saved, 0)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_tiny_module_correct_values(self, mock_engine, mock_candles):
+    def test_tiny_module_correct_values(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        candles = _make_candles(5)
-        mock_candles.return_value = candles
+        mock_mark.return_value = _make_mark_candles(5)
 
         saved = run_module(_TinyModule(), "ETH/USDT", "5m")
         self.assertEqual(saved, 5)
@@ -421,11 +443,11 @@ class TestRunModule(unittest.TestCase):
         self.assertEqual(rows[1], "5m")
         self.assertEqual(rows[2], "tiny_val")
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_empty_candles_returns_zero(self, mock_engine, mock_candles):
+    def test_empty_candles_returns_zero(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = []
+        mock_mark.return_value = []
 
         saved = run_module(_TinyModule(), "BTC/USDT", "1h")
         self.assertEqual(saved, 0)
@@ -444,11 +466,11 @@ class TestRunModuleAll(unittest.TestCase):
     def tearDown(self):
         self._mem_engine.dispose()
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_iterates_symbols_and_intervals(self, mock_engine, mock_candles):
+    def test_iterates_symbols_and_intervals(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = _make_candles(5)
+        mock_mark.return_value = _make_mark_candles(5)
 
         symbols = ["BTC/USDT", "ETH/USDT"]
         intervals = ["1h", "1d"]
@@ -457,23 +479,23 @@ class TestRunModuleAll(unittest.TestCase):
 
         # 5 candles per run, 2 symbols x 2 intervals = 4 runs => 20
         self.assertEqual(total, 20)
-        # get_latest_candles called 4 times
-        self.assertEqual(mock_candles.call_count, 4)
+        # get_mark_price_candles called 4 times
+        self.assertEqual(mock_mark.call_count, 4)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_total_is_sum(self, mock_engine, mock_candles):
+    def test_total_is_sum(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = _make_candles(3)
+        mock_mark.return_value = _make_mark_candles(3)
 
         total = run_module_all(_TinyModule(), symbols=["A"], intervals=["1h"])
         self.assertEqual(total, 3)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_too_few_candles_all_skipped(self, mock_engine, mock_candles):
+    def test_too_few_candles_all_skipped(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
-        mock_candles.return_value = _make_candles(1)  # needs 2
+        mock_mark.return_value = _make_mark_candles(1)  # needs 2
 
         total = run_module_all(_TinyModule(), symbols=["A"], intervals=["1h"])
         self.assertEqual(total, 0)
@@ -492,22 +514,22 @@ class TestRunCorrelationModule(unittest.TestCase):
     def tearDown(self):
         self._mem_engine.dispose()
 
-    def _candles_with_times(self, times, base_price=100.0):
-        """Create candles with specific open_time values."""
+    def _mark_candles_with_times(self, times, base_price=100.0):
+        """Create mark price candle dicts with specific open_time values."""
         return [
-            _make_candle(
+            _make_candle_dict(
                 open_time=t, o=base_price + i, h=base_price + i + 1,
                 l=base_price + i - 1, c=base_price + i + 0.5, v=1000.0,
             )
             for i, t in enumerate(times)
         ]
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_skips_benchmark_symbol(self, mock_engine, mock_candles):
+    def test_skips_benchmark_symbol(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
         times = list(range(100, 110))
-        mock_candles.return_value = self._candles_with_times(times)
+        mock_mark.return_value = self._mark_candles_with_times(times)
 
         module = _TinyCorrelationModule()
         total = run_correlation_module(
@@ -518,21 +540,21 @@ class TestRunCorrelationModule(unittest.TestCase):
         )
         self.assertEqual(total, 0)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_saves_to_composite_table(self, mock_engine, mock_candles):
+    def test_saves_to_composite_table(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
         times = list(range(1000, 1010))
 
-        btc_candles = self._candles_with_times(times, base_price=40000.0)
-        eth_candles = self._candles_with_times(times, base_price=2000.0)
+        btc_candles = self._mark_candles_with_times(times, base_price=40000.0)
+        eth_candles = self._mark_candles_with_times(times, base_price=2000.0)
 
-        def side_effect(symbol, interval, limit, exchange=None):
+        def side_effect(symbol, interval, limit):
             if symbol == "BTC/USDT":
                 return btc_candles
             return eth_candles
 
-        mock_candles.side_effect = side_effect
+        mock_mark.side_effect = side_effect
 
         module = _TinyCorrelationModule()
         total = run_correlation_module(
@@ -551,22 +573,22 @@ class TestRunCorrelationModule(unittest.TestCase):
         self.assertEqual(rows[0][2], "ETH/USDT")
         self.assertEqual(rows[0][3], "BTC/USDT")
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_insufficient_aligned_candles(self, mock_engine, mock_candles):
+    def test_insufficient_aligned_candles(self, mock_engine, mock_mark):
         """When aligned timestamps are fewer than min_candles, skip."""
         mock_engine.return_value = self._mem_engine
 
         # BTC timestamps: 100..104, ETH timestamps: 200..204 — no overlap
-        btc_candles = self._candles_with_times([100, 101, 102, 103, 104])
-        eth_candles = self._candles_with_times([200, 201, 202, 203, 204])
+        btc_candles = self._mark_candles_with_times([100, 101, 102, 103, 104])
+        eth_candles = self._mark_candles_with_times([200, 201, 202, 203, 204])
 
-        def side_effect(symbol, interval, limit, exchange=None):
+        def side_effect(symbol, interval, limit):
             if symbol == "BTC/USDT":
                 return btc_candles
             return eth_candles
 
-        mock_candles.side_effect = side_effect
+        mock_mark.side_effect = side_effect
 
         module = _TinyCorrelationModule()
         total = run_correlation_module(
@@ -577,13 +599,13 @@ class TestRunCorrelationModule(unittest.TestCase):
         )
         self.assertEqual(total, 0)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_insufficient_benchmark_candles(self, mock_engine, mock_candles):
+    def test_insufficient_benchmark_candles(self, mock_engine, mock_mark):
         """When benchmark has fewer candles than min_candles, skip entire interval."""
         mock_engine.return_value = self._mem_engine
         # Only 2 candles, module needs 3
-        mock_candles.return_value = self._candles_with_times([100, 101])
+        mock_mark.return_value = self._mark_candles_with_times([100, 101])
 
         module = _TinyCorrelationModule()
         total = run_correlation_module(
@@ -594,13 +616,13 @@ class TestRunCorrelationModule(unittest.TestCase):
         )
         self.assertEqual(total, 0)
 
-    @patch("market_analysis.modules.engine.get_latest_candles")
+    @patch("market_analysis.modules.engine.get_mark_price_candles")
     @patch("market_analysis.modules.engine.get_db_engine")
-    def test_multiple_symbols_and_intervals(self, mock_engine, mock_candles):
+    def test_multiple_symbols_and_intervals(self, mock_engine, mock_mark):
         mock_engine.return_value = self._mem_engine
         times = list(range(1000, 1010))
-        candles = self._candles_with_times(times)
-        mock_candles.return_value = candles
+        candles = self._mark_candles_with_times(times)
+        mock_mark.return_value = candles
 
         module = _TinyCorrelationModule()
         total = run_correlation_module(
