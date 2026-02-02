@@ -69,8 +69,10 @@ async def backfill_single(
 
     # Cap per-request time range so exchanges that enforce max data points
     # (e.g. Gate.io: 1000 per request) don't reject broad ranges.
+    # Use (batch_size - 1) because Gate.io's [from, to] range is inclusive,
+    # so N*interval covers N+1 data points.
     interval_ms = INTERVAL_MS.get(interval, 3_600_000)
-    max_range_ms = batch_size * interval_ms
+    max_range_ms = (batch_size - 1) * interval_ms
 
     try:
         while start_time < end_time:

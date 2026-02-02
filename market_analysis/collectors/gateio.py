@@ -29,9 +29,10 @@ class GateIOCollector(BaseOHLCVCollector):
         url = f"{self.base_url}/api/v4/spot/candlesticks"
 
         # Gate.io enforces max 1000 data points per request.
-        # Cap the time range so (to - from) never exceeds batch_size intervals.
+        # Range [from, to] is inclusive on both ends, so 1000*interval covers
+        # 1001 points. Use (batch_size - 1) to stay within the limit.
         interval_ms = INTERVAL_MS.get(interval, 3_600_000)
-        max_range_ms = self.batch_size * interval_ms
+        max_range_ms = (self.batch_size - 1) * interval_ms
         if end_time is None:
             end_time = int(_time.time() * 1000)
         end_time = min(end_time, start_time + max_range_ms)
