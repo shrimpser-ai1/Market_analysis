@@ -102,8 +102,9 @@ async def backfill_single(
                 f"{count} upserted, last={ts_str}"
             )
 
-            # Incomplete batch means we reached the end
-            if len(candles) < batch_size:
+            # If fewer candles than requested AND we hit the global end,
+            # there's nothing left to fetch.
+            if len(candles) < batch_size and batch_end >= end_time:
                 break
 
     except Exception as exc:
