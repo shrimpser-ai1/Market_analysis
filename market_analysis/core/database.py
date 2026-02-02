@@ -335,6 +335,43 @@ def get_indicators(
 # Row counts
 # ---------------------------------------------------------------------------
 
+def get_composite_indicators(
+    symbol: str,
+    interval: str,
+    indicator_name: str | None = None,
+    benchmark: str | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    limit: int = 1000,
+) -> list[CompositeIndicatorRow]:
+    """Query composite (cross-symbol) indicator rows.
+
+    symbol is matched against symbol_a (the tracked symbol).
+    benchmark is matched against symbol_b (default: any).
+    """
+    session = get_session()
+    try:
+        q = (
+            session.query(CompositeIndicatorRow)
+            .filter(
+                CompositeIndicatorRow.symbol_a == symbol,
+                CompositeIndicatorRow.interval == interval,
+            )
+        )
+        if indicator_name is not None:
+            q = q.filter(CompositeIndicatorRow.indicator_name == indicator_name)
+        if benchmark is not None:
+            q = q.filter(CompositeIndicatorRow.symbol_b == benchmark)
+        if start is not None:
+            q = q.filter(CompositeIndicatorRow.timestamp >= start)
+        if end is not None:
+            q = q.filter(CompositeIndicatorRow.timestamp <= end)
+        q = q.order_by(CompositeIndicatorRow.timestamp.asc()).limit(limit)
+        return q.all()
+    finally:
+        session.close()
+
+
 def count_rows() -> dict[str, int]:
     """Return a dict with row counts per table."""
     session = get_session()

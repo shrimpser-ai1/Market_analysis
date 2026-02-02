@@ -12,6 +12,7 @@ from market_analysis.core.database import (
     count_rows,
     get_all_collection_states,
     get_candles,
+    get_composite_indicators,
     get_indicators,
     get_latest_candles,
     get_session,
@@ -93,6 +94,17 @@ class IndicatorOut(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
+class CompositeIndicatorOut(BaseModel):
+    indicator_name: str
+    module_name: str
+    symbol_a: str
+    symbol_b: str
+    interval: str
+    timestamp: int
+    value: float
+    metadata: dict[str, Any] | None = None
+
+
 class AvailableIndicator(BaseModel):
     module_name: str
     version: str
@@ -150,6 +162,20 @@ def _indicator_to_dict(row) -> dict[str, Any]:
         value=row.value,
         value_secondary=row.value_secondary,
         value_tertiary=row.value_tertiary,
+        metadata=meta,
+    ).model_dump()
+
+
+def _composite_to_dict(row) -> dict[str, Any]:
+    meta = row.get_metadata() if hasattr(row, "get_metadata") else None
+    return CompositeIndicatorOut(
+        indicator_name=row.indicator_name,
+        module_name=row.module_name,
+        symbol_a=row.symbol_a,
+        symbol_b=row.symbol_b,
+        interval=row.interval,
+        timestamp=row.timestamp,
+        value=row.value,
         metadata=meta,
     ).model_dump()
 
@@ -233,6 +259,69 @@ async def ohlcv(
     return ApiResponse(
         data=[_candle_to_dict(r) for r in rows],
         meta={"symbol": symbol, "interval": interval, "count": len(rows)},
+    )
+
+
+@router.get("/correlations/{symbol:path}/{indicator_name}", response_model=ApiResponse)
+async def correlations_by_name(
+    symbol: str,
+    indicator_name: str,
+    interval: str = Query("1h"),
+    benchmark: str = Query("BTC/USDT"),
+    start: int | None = Query(None, description="start timestamp unix ms"),
+    end: int | None = Query(None, description="end timestamp unix ms"),
+    limit: int = Query(1000, ge=1, le=10000),
+    _: None = Depends(verify_api_key),
+) -> ApiResponse:
+    """Get a specific composite indicator for a symbol vs benchmark."""
+    rows = get_composite_indicators(
+        symbol=symbol,
+        interval=interval,
+        indicator_name=indicator_name,
+        benchmark=benchmark,
+        start=start,
+        end=end,
+        limit=limit,
+    )
+    return ApiResponse(
+        data=[_composite_to_dict(r) for r in rows],
+        meta={
+            "symbol": symbol,
+            "benchmark": benchmark,
+            "interval": interval,
+            "indicator": indicator_name,
+            "count": len(rows),
+        },
+    )
+
+
+@router.get("/correlations/{symbol:path}", response_model=ApiResponse)
+async def correlations(
+    symbol: str,
+    interval: str = Query("1h"),
+    benchmark: str = Query("BTC/USDT"),
+    start: int | None = Query(None, description="start timestamp unix ms"),
+    end: int | None = Query(None, description="end timestamp unix ms"),
+    limit: int = Query(1000, ge=1, le=10000),
+    _: None = Depends(verify_api_key),
+) -> ApiResponse:
+    """Get all composite indicators for a symbol vs benchmark."""
+    rows = get_composite_indicators(
+        symbol=symbol,
+        interval=interval,
+        benchmark=benchmark,
+        start=start,
+        end=end,
+        limit=limit,
+    )
+    return ApiResponse(
+        data=[_composite_to_dict(r) for r in rows],
+        meta={
+            "symbol": symbol,
+            "benchmark": benchmark,
+            "interval": interval,
+            "count": len(rows),
+        },
     )
 
 
