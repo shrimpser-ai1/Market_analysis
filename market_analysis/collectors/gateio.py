@@ -1,6 +1,7 @@
 import logging
+import time as _time
 
-from market_analysis.core.base_collector import BaseOHLCVCollector
+from market_analysis.core.base_collector import BaseOHLCVCollector, INTERVAL_MS
 from market_analysis.core.types import OHLCVCandle
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,14 @@ class GateIOCollector(BaseOHLCVCollector):
     ) -> list[OHLCVCandle]:
         url = f"{self.base_url}/api/v4/spot/candlesticks"
 
+        # Gate.io enforces max 1000 data points per request.
+        # Cap the time range so (to - from) never exceeds batch_size intervals.
+        interval_ms = INTERVAL_MS.get(interval, 3_600_000)
+        max_range_ms = self.batch_size * interval_ms
+        if end_time is None:
+            end_time = int(_time.time() * 1000)
+        end_time = min(end_time, start_time + max_range_ms)
+
         # Gate.io uses seconds, input is milliseconds
         from_sec = start_time // 1000
         params: dict[str, str | int] = {
@@ -34,9 +43,8 @@ class GateIOCollector(BaseOHLCVCollector):
             "interval": self.normalize_interval(interval),
             "limit": min(limit, self.batch_size),
             "from": from_sec,
+            "to": end_time // 1000,
         }
-        if end_time is not None:
-            params["to"] = end_time // 1000
 
         data = await self._request(url, params=params)
         if not data or not isinstance(data, list):
