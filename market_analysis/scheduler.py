@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import time
-from typing import Type
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import text
@@ -25,6 +24,8 @@ from market_analysis.core.database import (
     upsert_candles,
     upsert_collection_state,
 )
+from market_analysis.modules import STANDARD_MODULES, CORRELATION_MODULES
+from market_analysis.modules.engine import run_module_all, run_correlation_module
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 # Collector registry
 # ---------------------------------------------------------------------------
 
-COLLECTOR_REGISTRY: dict[str, Type[BaseOHLCVCollector]] = {
+COLLECTOR_REGISTRY: dict[str, type[BaseOHLCVCollector]] = {
     "binance": BinanceCollector,
     "okx": OKXCollector,
     "gateio": GateIOCollector,
@@ -151,6 +152,30 @@ def collect_bybit() -> None:
     _run_collect("bybit")
 
 
+def compute_indicators() -> None:
+    """Run all standard indicator modules across all symbols/intervals."""
+    try:
+        total = 0
+        for module in STANDARD_MODULES:
+            saved = run_module_all(module)
+            total += saved
+        logger.info("Indicator computation complete: %d values saved", total)
+    except Exception:
+        logger.exception("Indicator computation failed")
+
+
+def compute_correlations() -> None:
+    """Run correlation modules (each symbol vs BTC benchmark)."""
+    try:
+        total = 0
+        for module in CORRELATION_MODULES:
+            saved = run_correlation_module(module)
+            total += saved
+        logger.info("Correlation computation complete: %d values saved", total)
+    except Exception:
+        logger.exception("Correlation computation failed")
+
+
 def db_optimize() -> None:
     """Run VACUUM and ANALYZE on the SQLite database."""
     try:
@@ -204,6 +229,34 @@ def create_scheduler() -> BackgroundScheduler:
         logger.info(
             "Scheduled collection job: %s at second=%d", exchange, cfg["second"]
         )
+
+    # Indicator computation every 5 minutes (after collectors have run)
+    scheduler.add_job(
+        compute_indicators,
+        trigger="cron",
+        minute="*/5",
+        second=50,
+        id="compute_indicators",
+        name="Compute indicators (MA, RSI, MACD, BB, Vol)",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=120,
+    )
+    logger.info("Scheduled compute_indicators job every 5 min")
+
+    # Correlation computation every 15 minutes
+    scheduler.add_job(
+        compute_correlations,
+        trigger="cron",
+        minute="*/15",
+        second=55,
+        id="compute_correlations",
+        name="Compute correlations vs BTC",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=300,
+    )
+    logger.info("Scheduled compute_correlations job every 15 min")
 
     # Daily database optimization at 03:00 UTC
     scheduler.add_job(
