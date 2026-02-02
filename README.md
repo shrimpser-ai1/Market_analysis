@@ -116,7 +116,7 @@ All defined in `market_analysis/config.py` as module-level constants.
 | `MA_LOG_LEVEL` | `str` | `"INFO"` | Python logging level (DEBUG, INFO, WARNING, ERROR) |
 | `MA_BACKFILL_DAYS` | `int` | `30` | Initial backfill depth in days when no collection state exists |
 | `MA_EXCHANGES` | `str` | `"binance,okx,gateio,bybit"` | Comma-separated list of enabled exchanges |
-| `MA_INTERVALS` | `str` | `"1m,5m,15m,1h,1d"` | Comma-separated candle intervals |
+| `MA_INTERVALS` | `str` | `"1h,1d"` | Comma-separated candle intervals |
 | `MA_SYMBOLS` | `str` | 20 pairs (see below) | Comma-separated trading pairs in `BASE/QUOTE` format |
 
 **Default symbols** (from `config.DEFAULT_SYMBOLS`):
@@ -156,7 +156,7 @@ Defined in `market_analysis/core/models.py`. All models inherit from `Base(Decla
 | `id` | Integer | PK, autoincrement | |
 | `exchange` | Text | NOT NULL | e.g. `"binance"` |
 | `symbol` | Text | NOT NULL | Normalized: `"BTC/USDT"` |
-| `interval` | Text | NOT NULL | `"1m"`, `"5m"`, `"15m"`, `"1h"`, `"1d"` |
+| `interval` | Text | NOT NULL | `"1h"`, `"1d"` |
 | `open_time` | Integer | NOT NULL | Unix milliseconds |
 | `close_time` | Integer | NOT NULL | Unix milliseconds |
 | `open` | Float | NOT NULL | |

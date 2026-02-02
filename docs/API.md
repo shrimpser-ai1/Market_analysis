@@ -97,13 +97,10 @@ Overridable via `MA_SYMBOLS` env var (comma-separated).
 
 ## Interval Values
 
-Valid intervals (configured via `MA_INTERVALS` env var, default: `1m,5m,15m,1h,1d`):
+Valid intervals (configured via `MA_INTERVALS` env var, default: `1h,1d`):
 
 | Interval | Meaning |
 |----------|---------|
-| `1m` | 1 minute |
-| `5m` | 5 minutes |
-| `15m` | 15 minutes |
 | `1h` | 1 hour |
 | `1d` | 1 day |
 

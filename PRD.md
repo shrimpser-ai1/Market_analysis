@@ -48,9 +48,9 @@ Exchange REST APIs (Binance, OKX, Gate.io, Bybit)
 | Gate.io | 10 req/s | 1000 candles | 20 |
 | Bybit | 8 req/s | 200 candles | 20 |
 
-**Интервалы:** 1m, 5m, 15m, 1h
+**Интервалы:** 1h, 1d
 **Символы:** 20 per exchange (configurable via env/config)
-**Масштаб:** 4 биржи × 20 символов × 4 интервала = 320 серий
+**Масштаб:** 4 биржи × 20 символов × 2 интервала = 160 серий
 
 ---
 
@@ -395,7 +395,7 @@ jobs:
 | `MA_API_KEY` | — | API key (optional) |
 | `MA_EXCHANGES` | binance,okx,gateio,bybit | Enabled exchanges |
 | `MA_SYMBOLS` | BTC/USDT,ETH/USDT,... | Symbols list |
-| `MA_INTERVALS` | 1m,5m,15m,1h,1d | Candle collection intervals |
+| `MA_INTERVALS` | 1h,1d | Candle collection intervals |
 | `MA_INDICATOR_INTERVALS` | 1h,1d | Indicator computation intervals |
 | `MA_BACKFILL_DAYS` | 30 | Initial backfill depth |
 | `MA_LOG_LEVEL` | INFO | Logging level |

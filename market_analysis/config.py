@@ -8,7 +8,7 @@ MA_BACKFILL_DAYS = int(os.getenv("MA_BACKFILL_DAYS", "30"))
 
 EXCHANGES_ENABLED = os.getenv("MA_EXCHANGES", "binance,okx,gateio,bybit").split(",")
 
-INTERVALS = os.getenv("MA_INTERVALS", "1m,5m,15m,1h,1d").split(",")
+INTERVALS = os.getenv("MA_INTERVALS", "1h,1d").split(",")
 
 INDICATOR_INTERVALS = os.getenv("MA_INDICATOR_INTERVALS", "1h,1d").split(",")
 
