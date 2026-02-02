@@ -1,0 +1,12 @@
+services:
+  market-analysis:
+    build: .
+    container_name: market-analysis
+    ports:
+      - "12020:12020"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - MA_PORT=12020
+      - MA_LOG_LEVEL=INFO
+    restart: unless-stopped

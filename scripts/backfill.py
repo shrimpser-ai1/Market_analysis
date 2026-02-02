@@ -1,0 +1,182 @@
+"""
+Historical OHLCV data backfill script.
+
+Usage:
+    python -m scripts.backfill --exchange binance --symbol BTC/USDT --interval 1h --days 30
+    python -m scripts.backfill --all --days 30
+"""
+
+import argparse
+import asyncio
+import time
+from datetime import datetime, timezone
+
+from market_analysis.collectors.binance import BinanceCollector
+from market_analysis.collectors.okx import OKXCollector
+from market_analysis.collectors.gateio import GateIOCollector
+from market_analysis.collectors.bybit import BybitCollector
+from market_analysis.core.database import (
+    get_collection_state,
+    upsert_candles,
+    upsert_collection_state,
+)
+from market_analysis.config import (
+    EXCHANGES_ENABLED,
+    INTERVALS,
+    SYMBOLS,
+    MA_BACKFILL_DAYS,
+    BATCH_SIZES,
+)
+
+COLLECTOR_MAP = {
+    "binance": BinanceCollector,
+    "okx": OKXCollector,
+    "gateio": GateIOCollector,
+    "bybit": BybitCollector,
+}
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+async def backfill_single(
+    exchange: str,
+    symbol: str,
+    interval: str,
+    days: int,
+) -> int:
+    """Backfill candles for one exchange/symbol/interval. Returns upserted count."""
+    collector_cls = COLLECTOR_MAP.get(exchange)
+    if collector_cls is None:
+        print(f"  [SKIP] Unknown exchange: {exchange}")
+        return 0
+
+    batch_size = BATCH_SIZES.get(exchange, 1000)
+    collector = collector_cls()
+    total_upserted = 0
+    start_time = now_ms() - days * 86_400 * 1000
+    end_time = now_ms()
+    status = "ok"
+    error_msg = None
+
+    # Read existing state to preserve total count on partial errors
+    state = get_collection_state(exchange, symbol, interval)
+    prev_total = state.total_candles if state and state.total_candles else 0
+
+    print(f"  [{exchange.upper()}] {symbol} {interval} -- backfilling {days}d ...")
+
+    try:
+        while start_time < end_time:
+            candles = await collector.fetch_candles(
+                symbol=symbol,
+                interval=interval,
+                start_time=start_time,
+                end_time=end_time,
+                limit=batch_size,
+            )
+
+            if not candles:
+                break
+
+            count = upsert_candles(candles)
+            total_upserted += count
+
+            last_open = candles[-1].open_time
+            start_time = last_open + 1
+
+            ts_str = datetime.fromtimestamp(
+                last_open / 1000, tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M")
+            print(
+                f"    batch: {len(candles)} fetched, "
+                f"{count} upserted, last={ts_str}"
+            )
+
+            # Incomplete batch means we reached the end
+            if len(candles) < batch_size:
+                break
+
+    except Exception as exc:
+        status = "error"
+        error_msg = str(exc)[:500]
+        print(f"  [ERROR] {exchange} {symbol} {interval}: {exc}")
+
+    finally:
+        await collector.close()
+
+    oldest_ts = now_ms() - days * 86_400 * 1000
+    upsert_collection_state(
+        exchange=exchange,
+        symbol=symbol,
+        interval=interval,
+        oldest=oldest_ts,
+        newest=now_ms(),
+        total=prev_total + total_upserted,
+        status=status,
+        error=error_msg,
+    )
+
+    print(
+        f"  [{exchange.upper()}] {symbol} {interval} -- "
+        f"done, {total_upserted} candles upserted"
+    )
+    return total_upserted
+
+
+async def backfill_all(days: int) -> None:
+    """Backfill all enabled exchanges x symbols x intervals."""
+    grand_total = 0
+    combos = [
+        (ex, sym, iv)
+        for ex in EXCHANGES_ENABLED
+        for sym in SYMBOLS
+        for iv in INTERVALS
+    ]
+    print(f"Backfill ALL: {len(combos)} combinations, {days} days\n")
+
+    for i, (exchange, symbol, interval) in enumerate(combos, 1):
+        print(f"[{i}/{len(combos)}]")
+        count = await backfill_single(exchange, symbol, interval, days)
+        grand_total += count
+
+    print(f"\nBackfill complete. Total candles upserted: {grand_total}")
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Backfill historical OHLCV candle data."
+    )
+    parser.add_argument(
+        "--exchange", type=str,
+        help="Exchange name (binance, okx, gateio, bybit)",
+    )
+    parser.add_argument(
+        "--symbol", type=str,
+        help="Trading pair, e.g. BTC/USDT",
+    )
+    parser.add_argument(
+        "--interval", type=str,
+        help="Candle interval, e.g. 1h",
+    )
+    parser.add_argument(
+        "--days", type=int, default=MA_BACKFILL_DAYS,
+        help=f"Days to backfill (default: {MA_BACKFILL_DAYS})",
+    )
+    parser.add_argument(
+        "--all", action="store_true",
+        help="Backfill all enabled exchanges/symbols/intervals",
+    )
+
+    args = parser.parse_args()
+
+    if args.all:
+        await backfill_all(args.days)
+    elif args.exchange and args.symbol and args.interval:
+        await backfill_single(args.exchange, args.symbol, args.interval, args.days)
+    else:
+        parser.error("Provide --all or --exchange + --symbol + --interval")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
