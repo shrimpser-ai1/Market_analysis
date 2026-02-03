@@ -46,6 +46,7 @@ async def backfill_single(
     symbol: str,
     interval: str,
     days: int,
+    force: bool = False,
 ) -> int:
     """Backfill candles for one exchange/symbol/interval. Returns upserted count."""
     collector_cls = COLLECTOR_MAP.get(exchange)
@@ -64,6 +65,28 @@ async def backfill_single(
     # Read existing state to preserve total count on partial errors
     state = get_collection_state(exchange, symbol, interval)
     prev_total = state.total_candles if state and state.total_candles else 0
+
+    # Smart skip: if DB already has data covering part of the range,
+    # start from newest_candle_time + 1 to avoid re-fetching.
+    if not force and state and state.newest_candle_time:
+        if state.newest_candle_time >= end_time:
+            print(
+                f"  [{exchange.upper()}] {symbol} {interval} -- "
+                f"already up to date, skipping (use --force to override)"
+            )
+            return 0
+        if state.newest_candle_time > start_time:
+            old_start = datetime.fromtimestamp(
+                start_time / 1000, tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M")
+            start_time = state.newest_candle_time + 1
+            new_start = datetime.fromtimestamp(
+                start_time / 1000, tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M")
+            print(
+                f"  [{exchange.upper()}] {symbol} {interval} -- "
+                f"resuming from {new_start} (was {old_start})"
+            )
 
     print(f"  [{exchange.upper()}] {symbol} {interval} -- backfilling {days}d ...")
 
@@ -142,7 +165,7 @@ async def backfill_single(
     return total_upserted
 
 
-async def backfill_all(days: int) -> None:
+async def backfill_all(days: int, force: bool = False) -> None:
     """Backfill all enabled exchanges x symbols x intervals."""
     grand_total = 0
     combos = [
@@ -155,7 +178,7 @@ async def backfill_all(days: int) -> None:
 
     for i, (exchange, symbol, interval) in enumerate(combos, 1):
         print(f"[{i}/{len(combos)}]")
-        count = await backfill_single(exchange, symbol, interval, days)
+        count = await backfill_single(exchange, symbol, interval, days, force=force)
         grand_total += count
 
     print(f"\nBackfill complete. Total candles upserted: {grand_total}")
@@ -185,13 +208,17 @@ async def main() -> None:
         "--all", action="store_true",
         help="Backfill all enabled exchanges/symbols/intervals",
     )
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Force full backfill, ignoring existing collection state",
+    )
 
     args = parser.parse_args()
 
     if args.all:
-        await backfill_all(args.days)
+        await backfill_all(args.days, force=args.force)
     elif args.exchange and args.symbol and args.interval:
-        await backfill_single(args.exchange, args.symbol, args.interval, args.days)
+        await backfill_single(args.exchange, args.symbol, args.interval, args.days, force=args.force)
     else:
         parser.error("Provide --all or --exchange + --symbol + --interval")
 
