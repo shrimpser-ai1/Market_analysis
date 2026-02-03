@@ -102,6 +102,14 @@ class BaseOHLCVCollector(ABC):
                         MAX_RETRIES,
                     )
 
+                    # Don't retry client errors that won't resolve on retry
+                    if resp.status == 400:
+                        log.error(
+                            "%s: non-retryable 400 error, skipping",
+                            self.exchange,
+                        )
+                        return None
+
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 log.warning(
                     "%s request error: %s (attempt %d/%d)",
