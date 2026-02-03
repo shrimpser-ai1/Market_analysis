@@ -72,4 +72,10 @@ class BybitCollector(BaseOHLCVCollector):
 
         # Bybit returns newest-first; reverse to oldest-first
         candles.reverse()
+
+        # Bybit may return candles with open_time < requested start_time.
+        # Filter them out to ensure pagination advances correctly.
+        if candles and candles[0].open_time < start_time:
+            candles = [c for c in candles if c.open_time >= start_time]
+
         return candles

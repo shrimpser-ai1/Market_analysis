@@ -94,7 +94,13 @@ async def backfill_single(
             total_upserted += count
 
             last_open = candles[-1].open_time
-            start_time = last_open + 1
+
+            # Guard: if last candle didn't advance past current start,
+            # force skip to avoid infinite loop (seen with Bybit).
+            if last_open + 1 <= start_time:
+                start_time = batch_end + 1
+            else:
+                start_time = last_open + 1
 
             ts_str = datetime.fromtimestamp(
                 last_open / 1000, tz=timezone.utc
