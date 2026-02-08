@@ -316,10 +316,10 @@ class TestCorrelationsEndpoint(unittest.TestCase):
         Base.metadata.drop_all(_engine)
         Base.metadata.create_all(_engine)
         # Seed composite_indicators directly via raw SQL
-        from market_analysis.core.database import _composite_upsert_sql
+        from market_analysis.core.database import composite_upsert_sql
         with _engine.begin() as conn:
             for i in range(3):
-                conn.execute(text(_composite_upsert_sql), {
+                conn.execute(text(composite_upsert_sql), {
                     "indicator_name": "corr_btc_30",
                     "module_name": "correlation",
                     "symbol_a": "ETH/USDT",

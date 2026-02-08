@@ -376,7 +376,7 @@ _INDICATOR_COLUMNS = [
 ]
 _INDICATOR_CONFLICT = ["indicator_name", "symbol", "interval", "timestamp"]
 
-_indicator_upsert_sql = _upsert_sql("indicators", _INDICATOR_COLUMNS, _INDICATOR_CONFLICT)
+indicator_upsert_sql = _upsert_sql("indicators", _INDICATOR_COLUMNS, _INDICATOR_CONFLICT)
 
 
 def upsert_indicator(result: IndicatorResult) -> None:
@@ -384,7 +384,7 @@ def upsert_indicator(result: IndicatorResult) -> None:
     engine = get_engine()
     meta_json = json.dumps(result.metadata) if result.metadata else None
 
-    sql = text(_indicator_upsert_sql)
+    sql = text(indicator_upsert_sql)
     with engine.begin() as conn:
         conn.execute(sql, {
             "indicator_name": result.indicator_name,
@@ -439,7 +439,7 @@ _COMPOSITE_COLUMNS = [
 ]
 _COMPOSITE_CONFLICT = ["indicator_name", "symbol_a", "symbol_b", "interval", "timestamp"]
 
-_composite_upsert_sql = _upsert_sql("composite_indicators", _COMPOSITE_COLUMNS, _COMPOSITE_CONFLICT)
+composite_upsert_sql = _upsert_sql("composite_indicators", _COMPOSITE_COLUMNS, _COMPOSITE_CONFLICT)
 
 
 def get_composite_indicators(

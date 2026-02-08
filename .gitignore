@@ -6,6 +6,8 @@ __pycache__/
 dist/
 build/
 .env
+*.db
+test_backfill.db
 data/*.db
 data/*.db-wal
 data/*.db-shm
